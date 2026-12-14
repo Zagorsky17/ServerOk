@@ -9,24 +9,18 @@ package sysinfo
 
 import (
 	"context"
-	"runtime"
+
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// cpuFeatures опирается на флаги, которые отдаёт gopsutil.
-// Для arm64 ответ зашит: в ARMv8 криптографические инструкции и расширения
-// виртуализации обязательны для серверных и десктопных чипов, а флагов в
-// духе x86 система не публикует.
-func cpuFeatures() (aes, virt bool) {
-	if runtime.GOARCH == "arm64" {
-		return true, true
-	}
+func cpuFeatures() (aes, virt, known bool) {
 	infos, err := cpu.InfoWithContext(context.Background())
 	if err != nil || len(infos) == 0 {
-		return false, false
+		return false, false, false
 	}
+	known = len(infos[0].Flags) > 0
 	for _, f := range infos[0].Flags {
 		switch strings.ToLower(f) {
 		case "aes", "aes-ni":
@@ -35,7 +29,7 @@ func cpuFeatures() (aes, virt bool) {
 			virt = true
 		}
 	}
-	return aes, virt
+	return aes, virt, known
 }
 
 // Ниже — пустые реализации: соответствующие данные на этих платформах либо

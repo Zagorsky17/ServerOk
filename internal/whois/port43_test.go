@@ -55,6 +55,9 @@ func fakeWhois(t *testing.T, answers map[string]string) string {
 // Сервер здесь один: порт WHOIS в цепочке общий, и различаются хопы не
 // адресом, а запросом — TLD у IANA, полное имя домена у реестра.
 func TestQueryChain(t *testing.T) {
+	saved := registryControl
+	registryControl = nil
+	defer func() { registryControl = saved }()
 	port := fakeWhois(t, map[string]string{
 		"test": "refer:        127.0.0.1\n",
 		"example.test": "Domain Name: EXAMPLE.TEST\n" +

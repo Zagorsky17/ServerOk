@@ -100,7 +100,7 @@ var dohEndpoints = []string{
 // Вердикты. partial бывает только у сервиса целиком: часть адресов доступна.
 const (
 	statusOK        = "ok"
-	statusBlocked   = "blocked"
+	statusBlocked   = "possible filtering"
 	statusThrottled = "throttled"
 	statusPartial   = "partial"
 	statusFailed    = "failed"
@@ -216,6 +216,9 @@ func (p *prober) probe(ctx context.Context, t Target) report.BlockProbe {
 			detail += " (IP reachable)"
 		}
 		res.Status, res.Stage, res.Detail = statusBlocked, "dns", detail
+		if strings.Contains(detail, "timeout") {
+			res.Status = statusFailed
+		}
 	}
 	return res
 }
@@ -245,7 +248,7 @@ func (p *prober) dns(ctx context.Context, host string) (ips []string, block stri
 	case sysErr == nil:
 		// Адрес из частной или служебной сети настоящему публичному сервису
 		// не выдают — это подмена, даже если сверить не с чем.
-		block = "DNS spoofed: " + sys[0]
+		block = "DNS anomaly: " + sys[0]
 	case refErr != nil:
 		return nil, "", errors.New(dnsReason(sysErr))
 	default:
@@ -339,7 +342,7 @@ func (p *prober) fetch(ctx context.Context, conn net.Conn, t Target, res report.
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
 		if isTimeout(err) {
-			res.Status, res.Stage, res.Detail = statusBlocked, "http", "no response after TLS"
+			res.Status, res.Stage, res.Detail = statusFailed, "http", "no response after TLS"
 			return res
 		}
 		return fail(res, "http", err)
@@ -351,6 +354,10 @@ func (p *prober) fetch(ctx context.Context, conn net.Conn, t Target, res report.
 		return res
 	}
 
+	if resp.StatusCode >= 500 || resp.StatusCode == 429 {
+		res.Status, res.Stage, res.Detail = statusFailed, "http", resp.Status
+		return res
+	}
 	tr := p.drain(conn, resp.Body)
 	kb := tr.bytes >> 10
 	rate := 0.0
@@ -366,7 +373,7 @@ func (p *prober) fetch(ctx context.Context, conn net.Conn, t Target, res report.
 	case tr.slow:
 		res.Status, res.Stage, res.Detail = statusThrottled, "http", fmt.Sprintf("slow: %d KB in %.0f s", kb, tr.elapsed.Seconds())
 	case tr.err != nil && errors.Is(tr.err, syscall.ECONNRESET):
-		res.Status, res.Stage, res.Detail = statusBlocked, "http", fmt.Sprintf("reset after %d KB", kb)
+		res.Status, res.Stage, res.Detail = statusFailed, "http", fmt.Sprintf("reset after %d KB", kb)
 	case tr.err != nil:
 		return fail(res, "http", tr.err)
 	case rate > 0 && rate < slowRate:
@@ -422,14 +429,9 @@ func (p *prober) drain(conn net.Conn, body io.Reader) transfer {
 	return tr
 }
 
-// fail переводит сетевую ошибку ступени в вердикт. Таймаут, сброс и обрыв на
-// TCP или TLS — это то, как выглядит блокировка изнутри: DPI либо молча
-// выбрасывает пакеты, либо шлёт RST от имени сервера. Чужой сертификат —
-// провайдер подставил страницу-заглушку. Всё непонятное — failed, а не
-// blocked: выдумывать блокировку нельзя.
 func fail(res report.BlockProbe, stage string, err error) report.BlockProbe {
 	name := strings.ToUpper(stage)
-	res.Stage, res.Status = stage, statusBlocked
+	res.Stage, res.Status = stage, statusFailed
 	var certErr *tls.CertificateVerificationError
 	switch {
 	case isTimeout(err):
@@ -495,6 +497,8 @@ func verdict(probes []report.BlockProbe) string {
 	switch {
 	case ok+blocked+throttled == 0:
 		return statusFailed
+	case ok+blocked+throttled < len(probes):
+		return statusPartial
 	case blocked+throttled == 0:
 		return statusOK
 	case ok > 0:

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Zagorsky17/ServerOk/internal/netutil"
 	"net"
 	"sort"
 	"strings"
@@ -66,6 +67,9 @@ func lookupDNS(ctx context.Context, domain string) *report.DomainDNS {
 		}
 	})
 	run(func() {
+		if netutil.Network(ctx) == "tcp4" {
+			return
+		}
 		ips, _ := r.LookupIP(ctx, "ip6", domain)
 		mu.Lock()
 		defer mu.Unlock()
@@ -112,8 +116,11 @@ func lookupDNS(ctx context.Context, domain string) *report.DomainDNS {
 		}
 	})
 	wg.Wait()
+	if len(out.AAAA)+len(out.MX)+len(out.TXT)+len(out.NS) > 0 || out.CNAME != "" {
+		out.Err = ""
+	}
 
-	if len(out.A) == 0 && len(out.AAAA) == 0 && len(out.NS) == 0 && len(out.MX) == 0 && out.Err == "" {
+	if len(out.A) == 0 && len(out.AAAA) == 0 && len(out.NS) == 0 && len(out.MX)+len(out.TXT) == 0 && out.CNAME == "" && out.Err == "" {
 		out.Err = "no records"
 	}
 	return &out
@@ -126,7 +133,7 @@ func dnsError(err error) string {
 	if errors.As(err, &d) {
 		switch {
 		case d.IsNotFound:
-			return "NXDOMAIN (no such name)"
+			return "no A records"
 		case d.IsTimeout:
 			return "resolver timeout"
 		}

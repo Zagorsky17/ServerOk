@@ -4,7 +4,12 @@ package netcheck
 // реализаций отличается, поэтому проверяются обе: BSD/GNU traceroute и
 // tracepath, включая строки без ответа.
 
-import "testing"
+import (
+	"context"
+	"net"
+	"syscall"
+	"testing"
+)
 
 func TestParseTraceOutput(t *testing.T) {
 	const out = `traceroute to 1.1.1.1 (1.1.1.1), 15 hops max, 60 byte packets
@@ -37,7 +42,28 @@ func TestParseTraceOutputTracepath(t *testing.T) {
 	if len(hops) == 0 {
 		t.Fatal("expected hops from tracepath output")
 	}
-	if hops[0].IP != "" && hops[0].IP != "10.0.0.1" {
+	if len(hops) != 2 || hops[0].RTTMs != 0.605 || hops[0].IP != "10.0.0.1" {
 		t.Errorf("unexpected hop: %+v", hops[0])
+	}
+}
+
+func TestPortOutcomes(t *testing.T) {
+	for e, want := range map[error]string{nil: "open", context.DeadlineExceeded: "timeout", syscall.ECONNREFUSED: "refused", syscall.EHOSTUNREACH: "no route", &net.DNSError{}: "DNS error"} {
+		if portStatus(e) != want {
+			t.Error(e)
+		}
+	}
+}
+func TestTraceReply(t *testing.T) {
+	b := make([]byte, 28)
+	b[0], b[9], b[20], b[25], b[27] = 0x45, 1, 8, 2, 3
+	dst := net.IPv4(192, 0, 2, 9)
+	copy(b[16:], dst.To4())
+	if !quotesProbe(b, 2, 3, dst) || quotesProbe(b, 2, 3, net.IPv4zero) {
+		t.Fatal("destination")
+	}
+	b[9] = 17
+	if quotesProbe(b, 2, 3, dst) {
+		t.Fatal("protocol")
 	}
 }

@@ -120,3 +120,31 @@ func (n SpeedNode) Details() string {
 	}
 	return JoinNonEmpty(" · ", n.Requested, id, n.Sponsor, "payload "+HumanBytes(uint64(n.DownBytes+n.UploadBytes)))
 }
+
+func capability(known, ok bool) string {
+	if !known {
+		return "unknown"
+	}
+	return yesNo(ok)
+}
+func familyStatus(skipped, ok bool) string {
+	if skipped {
+		return "skipped"
+	}
+	if ok {
+		return "online"
+	}
+	return "offline"
+}
+func (s StackInfo) bbrStatus() string {
+	switch {
+	case s.BBRActive:
+		return "active"
+	case s.BBR:
+		return "available"
+	case len(s.CCAvail) > 0:
+		return "unavailable"
+	default:
+		return "unknown"
+	}
+}

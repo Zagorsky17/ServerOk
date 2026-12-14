@@ -15,10 +15,12 @@ package netutil
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"time"
 )
 
@@ -82,6 +84,9 @@ func StreamClient(f Family, timeout time.Duration, streams int) *http.Client {
 		// Подменяем набор сети: адрес http.Transport передаёт нам как есть,
 		// а версию IP навязываем мы.
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if network == "tcp" {
+				return d.DialContext(ctx, Network(ctx), addr)
+			}
 			return d.DialContext(ctx, network, addr)
 		},
 		TLSHandshakeTimeout:   timeout,
@@ -176,4 +181,46 @@ func TCPReachable(ctx context.Context, f Family, addr string, timeout time.Durat
 	}
 	_ = conn.Close()
 	return true
+}
+
+type ipv4Only struct{}
+
+func WithIPv4(ctx context.Context) context.Context { return context.WithValue(ctx, ipv4Only{}, true) }
+func Network(ctx context.Context) string {
+	if ctx.Value(ipv4Only{}) == true {
+		return "tcp4"
+	}
+	return "tcp"
+}
+func PublicIP(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	v := ip.To4()
+	return v == nil || (v[0] != 0 && v[0] < 224 && !(v[0] == 100 && v[1]&192 == 64))
+}
+
+// Check the resolved address on every connection, including referrals.
+func PublicControl(_ string, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !PublicIP(net.ParseIP(host)) {
+		return errors.New("non-public registry address")
+	}
+	return nil
+}
+
+func RegistryClient(timeout time.Duration) *http.Client {
+	c := Client(Any, timeout)
+	d := Dialer(Any, timeout)
+	d.Control = PublicControl
+	c.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, Network(ctx), addr)
+	}
+	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || r.URL.Scheme != "https" || r.URL.User != nil || r.URL.Port() != "" && r.URL.Port() != "443" {
+			return errors.New("invalid registry redirect")
+		}
+		return nil
+	}
+	return c
 }

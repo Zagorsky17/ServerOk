@@ -2,6 +2,7 @@ package unblock
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -82,11 +83,11 @@ var (
 // два фильма, лицензионный (его нет в «урезанных» регионах) и собственного
 // производства Netflix.
 func checkNetflix(ctx context.Context, c *http.Client) report.UnblockItem {
-	licensed, err := netutil.Get(ctx, c, netflixLicensedURL, 2<<20, nil)
+	licensed, err := serviceGet(ctx, c, netflixLicensedURL, 2<<20, nil)
 	if err != nil {
 		return failed(err)
 	}
-	original, err := netutil.Get(ctx, c, netflixOriginalURL, 64<<10, nil)
+	original, err := serviceGet(ctx, c, netflixOriginalURL, 64<<10, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -107,14 +108,17 @@ func checkNetflix(ctx context.Context, c *http.Client) report.UnblockItem {
 	}
 
 	switch {
+	case strings.Contains(strings.ToLower(licensed.Text()), "not available in your country"):
+		return report.UnblockItem{Status: statusNo, Detail: "not available"}
+	case licensed.Status == 200 && original.Status == 200 && region == "":
+		return report.UnblockItem{Status: statusUnknown, Detail: "region unconfirmed"}
 	case licensed.Status == 200 && original.Status == 200:
 		return report.UnblockItem{Status: statusYes, Region: region, Detail: "full catalogue"}
-	case original.Status == 200 || licensed.Status == 404:
+	case original.Status == 200 && licensed.Status == 404:
 		return report.UnblockItem{Status: statusRestricted, Region: region, Detail: "originals only"}
 	case licensed.Status == 403 || original.Status == 403:
 		return report.UnblockItem{Status: statusNo, Detail: "geo blocked"}
-	case strings.Contains(licensed.Text(), "not available in your country"):
-		return report.UnblockItem{Status: statusNo, Detail: "not available"}
+
 	default:
 		return report.UnblockItem{Status: statusFailed, Detail: httpNote(licensed.Status)}
 	}
@@ -124,7 +128,7 @@ func checkNetflix(ctx context.Context, c *http.Client) report.UnblockItem {
 // страницу согласия на cookies (без них приходит редирект на consent-домен и
 // регион определить невозможно).
 func checkYouTube(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, youtubePremiumURL, 3<<20,
+	resp, err := serviceGet(ctx, c, youtubePremiumURL, 3<<20,
 		map[string]string{"Cookie": "SOCS=CAI; YSC=BiCUU3-5Gdk; CONSENT=YES+cb; VISITOR_INFO1_LIVE=4VwPMkB7W5A; PREF=f6=40000000&hl=en"})
 	if err != nil {
 		return failed(err)
@@ -151,7 +155,7 @@ func checkYouTube(ctx context.Context, c *http.Client) report.UnblockItem {
 // ответом считается только явная блокировка или явно указанный регион, всё
 // остальное — unknown.
 func checkDisney(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, disneyURL, 2<<20, nil)
+	resp, err := serviceGet(ctx, c, disneyURL, 2<<20, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -163,8 +167,6 @@ func checkDisney(ctx context.Context, c *http.Client) report.UnblockItem {
 		strings.Contains(lower, "unavailable-in-your-region"),
 		strings.Contains(lower, "not available in your region"):
 		return report.UnblockItem{Status: statusNo, Detail: "geo blocked"}
-	case isBotChallenge(lower):
-		return report.UnblockItem{Status: statusFailed, Detail: "bot challenge"}
 	case resp.Status == 200 && region != "":
 		return report.UnblockItem{Status: statusYes, Region: region}
 	case resp.Status == 200:
@@ -176,15 +178,17 @@ func checkDisney(ctx context.Context, c *http.Client) report.UnblockItem {
 
 // checkPrimeVideo ищет в теле страницы поле currentTerritory — регион, в
 // котором Amazon обслуживает этот адрес.
+var restricted = regexp.MustCompile(`(?i)"isServiceRestricted"\s*:\s*true\b`)
+
 func checkPrimeVideo(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, primeVideoURL, 3<<20, nil)
+	resp, err := serviceGet(ctx, c, primeVideoURL, 3<<20, nil)
 	if err != nil {
 		return failed(err)
 	}
 	body := resp.Text()
 	region := firstMatch(rePrimeTerr, body)
 	switch {
-	case strings.Contains(body, "isServiceRestricted"):
+	case restricted.MatchString(body):
 		return report.UnblockItem{Status: statusNo, Detail: "service restricted"}
 	case resp.Status == 200 && region != "":
 		return report.UnblockItem{Status: statusYes, Region: region}
@@ -198,7 +202,7 @@ func checkPrimeVideo(ctx context.Context, c *http.Client) report.UnblockItem {
 // checkSpotify использует эндпоинт валидации регистрации: он отвечает, можно
 // ли завести аккаунт с этого адреса, и в какой стране.
 func checkSpotify(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, spotifySignupURL, 64<<10, nil)
+	resp, err := serviceGet(ctx, c, spotifySignupURL, 64<<10, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -221,7 +225,7 @@ func checkSpotify(ctx context.Context, c *http.Client) report.UnblockItem {
 // ли эта страна (при отказе он отвечает unsupported_country).
 func checkOpenAI(ctx context.Context, c *http.Client) report.UnblockItem {
 	region := cfTraceLoc(ctx, c, openAITraceURL)
-	resp, err := netutil.Get(ctx, c, openAIComplyURL, 32<<10,
+	resp, err := serviceGet(ctx, c, openAIComplyURL, 32<<10,
 		map[string]string{"Origin": "https://platform.openai.com", "Referer": "https://platform.openai.com/"})
 	if err != nil {
 		item := failed(err)
@@ -232,8 +236,6 @@ func checkOpenAI(ctx context.Context, c *http.Client) report.UnblockItem {
 	switch {
 	case strings.Contains(body, "unsupported_country"):
 		return report.UnblockItem{Status: statusNo, Region: region, Detail: "unsupported country"}
-	case isBotChallenge(body):
-		return report.UnblockItem{Status: statusFailed, Region: region, Detail: "bot challenge"}
 	case resp.Status == 403:
 		return report.UnblockItem{Status: statusNo, Region: region, Detail: "blocked"}
 	case resp.Status < 400:
@@ -248,7 +250,7 @@ func checkOpenAI(ctx context.Context, c *http.Client) report.UnblockItem {
 // настоящей региональной блокировки.
 func checkClaude(ctx context.Context, c *http.Client) report.UnblockItem {
 	region := cfTraceLoc(ctx, c, claudeTraceURL)
-	resp, err := netutil.Get(ctx, c, claudeURL, 256<<10, nil)
+	resp, err := serviceGet(ctx, c, claudeURL, 256<<10, nil)
 	if err != nil {
 		item := failed(err)
 		item.Region = region
@@ -275,7 +277,7 @@ func checkClaude(ctx context.Context, c *http.Client) report.UnblockItem {
 
 // checkTikTok определяет регион по полю region в теле главной страницы.
 func checkTikTok(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, tiktokURL, 2<<20, nil)
+	resp, err := serviceGet(ctx, c, tiktokURL, 2<<20, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -292,7 +294,7 @@ func checkTikTok(ctx context.Context, c *http.Client) report.UnblockItem {
 
 // checkSteam определяет страну магазина: от неё зависят цены и доступность игр.
 func checkSteam(ctx context.Context, c *http.Client) report.UnblockItem {
-	resp, err := netutil.Get(ctx, c, steamURL, 2<<20, nil)
+	resp, err := serviceGet(ctx, c, steamURL, 2<<20, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -310,7 +312,7 @@ func checkSteam(ctx context.Context, c *http.Client) report.UnblockItem {
 // cfTraceLoc читает двухбуквенный код страны из служебного эндпоинта
 // Cloudflare (строка loc=XX).
 func cfTraceLoc(ctx context.Context, c *http.Client, url string) string {
-	resp, err := netutil.Get(ctx, c, url, 8<<10, nil)
+	resp, err := serviceGet(ctx, c, url, 8<<10, nil)
 	if err != nil {
 		return ""
 	}
@@ -343,3 +345,17 @@ func failed(err error) report.UnblockItem {
 
 // httpNote печатает неожиданный код ответа в колонку примечания.
 func httpNote(code int) string { return "HTTP " + strconv.Itoa(code) }
+
+func serviceGet(ctx context.Context, c *http.Client, url string, limit int64, headers map[string]string) (*netutil.Response, error) {
+	r, err := netutil.Get(ctx, c, url, limit, headers)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status == 429 || r.Status >= 500 {
+		return nil, errors.New(httpNote(r.Status))
+	}
+	if isBotChallenge(strings.ToLower(r.Text())) {
+		return nil, errors.New("bot challenge")
+	}
+	return r, nil
+}

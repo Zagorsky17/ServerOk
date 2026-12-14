@@ -37,8 +37,8 @@ func Markdown(r *Report) string {
 		row("CPU Model", s.CPUModel)
 		row("CPU Cores", fmt.Sprintf("%d @ %.0f MHz", s.CPUCores, s.CPUFreqMHz))
 		row("CPU Cache", s.CPUCache)
-		row("AES-NI", yesNo(s.AESNI))
-		row("VM-x/AMD-V", yesNo(s.VirtExt))
+		row("Hardware AES", capability(s.FlagsKnown, s.AESNI))
+		row("VM-x/AMD-V", capability(s.FlagsKnown, s.VirtExt))
 		row("Total Disk", UsedOf(s.DiskTotal, s.DiskUsed))
 		row("Total RAM", UsedOf(s.RAMTotal, s.RAMUsed))
 		row("Total Swap", UsedOf(s.SwapTotal, s.SwapUsed))
@@ -49,7 +49,7 @@ func Markdown(r *Report) string {
 		row("Kernel", s.Kernel)
 		row("TCP CC", s.TCPCongestion)
 		row("Virtualization", s.Virtualization)
-		row("IPv4 / IPv6", yesNo(s.IPv4Online)+" / "+yesNo(s.IPv6Online))
+		row("IPv4 / IPv6", yesNo(s.IPv4Online)+" / "+familyStatus(s.IPv6Skipped, s.IPv6Online))
 		row("Organization", s.Org)
 		row("Location", s.Location)
 		row("Region", s.Region)
@@ -123,7 +123,11 @@ func Markdown(r *Report) string {
 	}
 
 	if bl := r.Blacklist; bl != nil {
-		mdf(&b, "## IP reputation\n\nListed on **%d of %d** DNSBLs.\n\n", bl.ListedCount, bl.Checked)
+		if bl.Checked == 0 {
+			b.WriteString("## IP reputation\n\nNo verified DNSBL results.\n\n")
+		} else {
+			mdf(&b, "## IP reputation\n\nListed on **%d of %d** DNSBLs.\n\n", bl.ListedCount, bl.Checked)
+		}
 		b.WriteString("| Zone | Status | Code |\n|---|---|---|\n")
 		for _, e := range bl.Entries {
 			mdf(&b, "| %s | %s | %s |\n", e.Zone, e.Status, e.Code)
@@ -165,14 +169,14 @@ func Markdown(r *Report) string {
 		if len(n.Ports) > 0 {
 			b.WriteString("## Outbound ports\n\n| Port | Service | Status |\n|---|---|---|\n")
 			for _, p := range n.Ports {
-				mdf(&b, "| %d | %s | %s |\n", p.Port, p.Service, openClosed(p.Open))
+				mdf(&b, "| %d | %s | %s |\n", p.Port, p.Service, p.Status)
 			}
 			b.WriteString("\n")
 		}
 		if s := n.Stack; s != nil {
 			b.WriteString("## Network stack\n\n| Field | Value |\n|---|---|\n")
-			mdf(&b, "| IPv4 / IPv6 | %s / %s |\n| MTU | %d |\n| Congestion control | %s |\n| BBR | %s |\n| Public resolver | %s |\n\n",
-				yesNo(s.IPv4), yesNo(s.IPv6), s.MTU, s.CCCurrent, yesNo(s.BBR), JoinNonEmpty(" ", s.ResolverIP, s.ResolverCC))
+			mdf(&b, "| IPv4 / IPv6 | %s / %s |\n| Interface MTU | %d |\n| Congestion control | %s |\n| BBR | %s |\n| Public resolver | %s |\n\n",
+				yesNo(s.IPv4), familyStatus(s.IPv6Skipped, s.IPv6), s.MTU, s.CCCurrent, s.bbrStatus(), JoinNonEmpty(" ", s.ResolverIP, s.ResolverCC))
 		}
 		for _, t := range n.Traces {
 			mdf(&b, "## Traceroute — %s\n\n", t.Target)
@@ -260,7 +264,7 @@ func Markdown(r *Report) string {
 	return b.String()
 }
 
-// yesNo, openClosed и ipType — короткие переводы булевых полей модели в
+// yesNo и ipType — короткие переводы булевых полей модели в
 // текст таблицы (в Markdown нет цвета, поэтому ✓/✗ заменяются словами).
 func yesNo(b bool) string {
 	if b {
@@ -269,15 +273,6 @@ func yesNo(b bool) string {
 	return "No"
 }
 
-func openClosed(b bool) string {
-	if b {
-		return "open"
-	}
-	return "blocked"
-}
-
-// expiryPlain — та же строка «дата (осталось дней)», что и в терминале, но
-// без цвета: в Markdown его нет.
 func expiryPlain(date string, days int) string {
 	switch {
 	case date == "" || days == 0:

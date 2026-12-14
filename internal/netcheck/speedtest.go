@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/showwin/speedtest-go/speedtest"
@@ -174,7 +175,7 @@ func ooklaSpeedtest(ctx context.Context, set string, limitBytes int64, onResult 
 		return nil, errors.New("traffic limit requires at least 3 MiB per node")
 	}
 	status("speedtest: locating the nearest server")
-	base := speedtest.New()
+	base := speedClient(ctx, "")
 	// Сведения о пользователе нужны только для расстояния. speedtest.net
 	// нередко ограничивает этот запрос по частоте, но список серверов при этом
 	// продолжает работать, поэтому ошибка не фатальна.
@@ -287,8 +288,7 @@ func pickServers(ctx context.Context, base *speedtest.Speedtest, n node) ([]*spe
 		return []*speedtest.Server{srv}, nil
 	}
 
-	client := speedtest.New()
-	client.NewUserConfig(&speedtest.UserConfig{Keyword: n.Search})
+	client := speedClient(ctx, n.Search)
 	servers, err := fetchServerList(ctx, client)
 	if err != nil {
 		return nil, err
@@ -534,4 +534,17 @@ func resolveSet(set string) ([]node, error) {
 		return nil, fmt.Errorf("unknown speedtest node set %q", set)
 	}
 	return out, nil
+}
+
+func speedClient(ctx context.Context, keyword string) *speedtest.Speedtest {
+	cfg := &speedtest.UserConfig{Keyword: keyword}
+	if netutil.Network(ctx) == "tcp4" {
+		cfg.DialerControl = func(network, _ string, _ syscall.RawConn) error {
+			if strings.HasSuffix(network, "6") {
+				return syscall.EAFNOSUPPORT
+			}
+			return nil
+		}
+	}
+	return speedtest.New(speedtest.WithUserConfig(cfg))
 }

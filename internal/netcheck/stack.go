@@ -26,7 +26,7 @@ import (
 // Stack собирает перечисленные выше сведения. Все шаги независимы: неудача
 // одного оставляет соответствующее поле пустым.
 func Stack(ctx context.Context, skipIPv6 bool, status func(string, ...any)) *report.StackInfo {
-	s := &report.StackInfo{}
+	s := &report.StackInfo{IPv6Skipped: skipIPv6}
 
 	status("stack: probing address families")
 	s.IPv4 = netutil.TCPReachable(ctx, netutil.IPv4, "1.1.1.1:443", 4*time.Second)
@@ -36,6 +36,7 @@ func Stack(ctx context.Context, skipIPv6 bool, status func(string, ...any)) *rep
 	s.MTU = outboundMTU()
 
 	s.CCCurrent = readTrimmed("/proc/sys/net/ipv4/tcp_congestion_control")
+	s.BBRActive = s.CCCurrent == "bbr"
 	if avail := readTrimmed("/proc/sys/net/ipv4/tcp_available_congestion_control"); avail != "" {
 		s.CCAvail = strings.Fields(avail)
 		for _, cc := range s.CCAvail {

@@ -104,8 +104,8 @@ func TestProbeHTTP451(t *testing.T) {
 func TestProbeForgedCertificate(t *testing.T) {
 	p := tlsServer(t, payload(10))
 	got := p.probe(context.Background(), local("www.instagram.com", "/"))
-	if got.Status != statusBlocked || got.Stage != "tls" || got.Detail != "certificate mismatch" {
-		t.Errorf("probe = %+v, want blocked at tls by certificate", got)
+	if got.Status != statusFailed || got.Stage != "tls" || got.Detail != "certificate mismatch" {
+		t.Errorf("probe = %+v, want failure at tls by certificate", got)
 	}
 }
 
@@ -130,8 +130,8 @@ func TestProbeResetOnClientHello(t *testing.T) {
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 
 	got := testProber(port, nil).probe(context.Background(), local("discord.com", "/"))
-	if got.Status != statusBlocked || got.Stage != "tls" {
-		t.Errorf("probe = %+v, want blocked at tls", got)
+	if got.Status != statusFailed || got.Stage != "tls" {
+		t.Errorf("probe = %+v, want failure at tls", got)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestProbeTCPRefused(t *testing.T) {
 	_ = ln.Close()
 
 	got := testProber(port, nil).probe(context.Background(), local("api.telegram.org", "/"))
-	if got.Status != statusBlocked || got.Stage != "tcp" {
-		t.Errorf("probe = %+v, want blocked at tcp", got)
+	if got.Status != statusFailed || got.Stage != "tcp" {
+		t.Errorf("probe = %+v, want failure at tcp", got)
 	}
 }
 
@@ -156,7 +156,7 @@ func TestProbeSpoofedDNS(t *testing.T) {
 	p.lookup, p.resolve = fixed("10.10.34.34"), fixed("127.0.0.1")
 
 	got := p.probe(context.Background(), Target{Service: "svc", Host: "example.com", Path: "/"})
-	if got.Status != statusBlocked || got.Stage != "dns" || got.Detail != "DNS spoofed: 10.10.34.34 (IP reachable)" {
+	if got.Status != statusBlocked || got.Stage != "dns" || got.Detail != "DNS anomaly: 10.10.34.34 (IP reachable)" {
 		t.Errorf("probe = %+v, want a DNS spoof verdict", got)
 	}
 }
@@ -188,7 +188,7 @@ func TestDNSVerdicts(t *testing.T) {
 
 	// Подмена на 0.0.0.0 при недоступном эталоне — всё равно подмена.
 	p.lookup, p.resolve = fixed("0.0.0.0"), nx
-	if ips, block, err := p.dns(context.Background(), "x"); err != nil || block != "DNS spoofed: 0.0.0.0" || len(ips) != 0 {
+	if ips, block, err := p.dns(context.Background(), "x"); err != nil || block != "DNS anomaly: 0.0.0.0" || len(ips) != 0 {
 		t.Errorf("spoof without reference: ips=%v block=%q err=%v", ips, block, err)
 	}
 }
@@ -236,10 +236,10 @@ func TestVerdict(t *testing.T) {
 		want string
 	}{
 		{probe(statusOK, statusOK), statusOK},
-		{probe(statusOK, statusFailed), statusOK},
+		{probe(statusOK, statusFailed), statusPartial},
 		{probe(statusBlocked, statusBlocked), statusBlocked},
 		{probe(statusBlocked, statusThrottled), statusBlocked},
-		{probe(statusThrottled, statusFailed), statusThrottled},
+		{probe(statusThrottled, statusFailed), statusPartial},
 		{probe(statusOK, statusThrottled), statusPartial},
 		{probe(statusFailed, statusFailed), statusFailed},
 	}

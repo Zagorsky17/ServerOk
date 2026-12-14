@@ -28,6 +28,7 @@ import (
 // региональный реестр, остальные — прямые адреса RIR на случай, если
 // bootstrap недоступен. Переменная, а не константа, чтобы тесты могли
 // подставить httptest-сервер.
+var registryClient = netutil.RegistryClient
 var rdapEndpoints = []struct {
 	name string
 	url  string
@@ -56,7 +57,7 @@ func LookupRDAP(ctx context.Context, ip string) (*report.RDAP, error) {
 	}
 	ip = parsed.String()
 
-	client := netutil.Client(netutil.Any, 10*time.Second)
+	client := registryClient(10 * time.Second)
 	defer client.CloseIdleConnections()
 	var lastErr error
 	for _, ep := range rdapEndpoints {
@@ -72,8 +73,10 @@ func LookupRDAP(ctx context.Context, ip string) (*report.RDAP, error) {
 		}
 		lastErr = err
 	}
-	if rec := whoisFallback(ctx, ip); rec != nil {
-		return rec, nil
+	if netutil.Network(ctx) != "tcp4" {
+		if rec := whoisFallback(ctx, ip); rec != nil {
+			return rec, nil
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no RDAP data")
@@ -93,6 +96,9 @@ type rdapEntity struct {
 // rdapPayload — та часть ответа RDAP, которая нам нужна. Остальные поля
 // (ссылки, уведомления, история) игнорируются.
 type rdapPayload struct {
+	LDHName      string
+	Status       []string
+	Nameservers  []struct{ LDHName string }
 	Handle       string `json:"handle"`
 	StartAddress string `json:"startAddress"`
 	EndAddress   string `json:"endAddress"`
@@ -416,4 +422,50 @@ func whoisFallback(ctx context.Context, ip string) *report.RDAP {
 		return nil
 	}
 	return rec
+}
+
+func LookupDomain(ctx context.Context, domain string) (*report.DomainInfo, error) {
+	client := registryClient(10 * time.Second)
+	defer client.CloseIdleConnections()
+	r, err := netutil.Get(ctx, client, "https://rdap.org/domain/"+url.PathEscape(domain), 512<<10, map[string]string{"Accept": "application/rdap+json"})
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != 200 {
+		return nil, fmt.Errorf("RDAP HTTP %d", r.Status)
+	}
+	return parseDomain(r.Body, domain)
+}
+func parseDomain(body []byte, domain string) (*report.DomainInfo, error) {
+	var p rdapPayload
+	if json.Unmarshal(body, &p) != nil || !strings.EqualFold(p.LDHName, domain) {
+		return nil, errors.New("invalid RDAP domain record")
+	}
+	d := &report.DomainInfo{Domain: domain, Status: p.Status}
+	for _, e := range p.Events {
+		switch e.Action {
+		case "registration":
+			d.Registered = shortDate(e.Date)
+		case "expiration":
+			d.Expires = shortDate(e.Date)
+		case "last changed":
+			d.Updated = shortDate(e.Date)
+		}
+	}
+	for _, n := range p.Nameservers {
+		if n.LDHName != "" {
+			d.NameServers = append(d.NameServers, strings.ToLower(n.LDHName))
+		}
+	}
+	for _, e := range p.Entities {
+		for _, role := range e.Roles {
+			if role == "registrar" {
+				name, _, _, _ := parseVCard(e.VCardArray)
+				if name != "" {
+					d.Registrar = &report.Registrar{Name: name}
+				}
+			}
+		}
+	}
+	return d, nil
 }

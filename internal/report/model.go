@@ -72,12 +72,14 @@ func (r *Report) AddFailure(test, reason string) {
 // Заполняется пакетом sysinfo; последние три поля (Org/Location/Region)
 // приходят из геолокации, чтобы не делать второй запрос в тесте IP.
 type System struct {
-	CPUModel   string  `json:"cpu_model"`
-	CPUCores   int     `json:"cpu_cores"`
-	CPUFreqMHz float64 `json:"cpu_freq_mhz,omitempty"`
-	CPUCache   string  `json:"cpu_cache,omitempty"`
-	AESNI      bool    `json:"aes_ni"`
-	VirtExt    bool    `json:"virt_extensions"`
+	FlagsKnown  bool    `json:"cpu_flags_known"`
+	IPv6Skipped bool    `json:"ipv6_skipped,omitempty"`
+	CPUModel    string  `json:"cpu_model"`
+	CPUCores    int     `json:"cpu_cores"`
+	CPUFreqMHz  float64 `json:"cpu_freq_mhz,omitempty"`
+	CPUCache    string  `json:"cpu_cache,omitempty"`
+	AESNI       bool    `json:"aes_ni"`
+	VirtExt     bool    `json:"virt_extensions"`
 
 	DiskTotal uint64 `json:"disk_total_bytes"`
 	DiskUsed  uint64 `json:"disk_used_bytes"`
@@ -337,6 +339,7 @@ type LatencyResult struct {
 // PortResult — доступен ли исходящий TCP-порт. Главный практический смысл:
 // режет ли хостер SMTP (25/465/587).
 type PortResult struct {
+	Status  string `json:"status"`
 	Port    int    `json:"port"`
 	Service string `json:"service"`
 	Host    string `json:"host"`
@@ -347,15 +350,17 @@ type PortResult struct {
 // StackInfo — возможности сетевого стека: версии IP, MTU, алгоритмы
 // управления перегрузкой (наличие BBR) и то, каким резолвером мы ходим.
 type StackInfo struct {
-	IPv4       bool     `json:"ipv4"`
-	IPv6       bool     `json:"ipv6"`
-	MTU        int      `json:"path_mtu,omitempty"`
-	CCCurrent  string   `json:"congestion_control,omitempty"`
-	CCAvail    []string `json:"congestion_control_available,omitempty"`
-	BBR        bool     `json:"bbr_available"`
-	Resolvers  []string `json:"resolvers,omitempty"`
-	ResolverIP string   `json:"public_resolver_ip,omitempty"`
-	ResolverCC string   `json:"public_resolver_country,omitempty"`
+	BBRActive   bool     `json:"bbr_active"`
+	IPv6Skipped bool     `json:"ipv6_skipped,omitempty"`
+	IPv4        bool     `json:"ipv4"`
+	IPv6        bool     `json:"ipv6"`
+	MTU         int      `json:"path_mtu,omitempty"`
+	CCCurrent   string   `json:"congestion_control,omitempty"`
+	CCAvail     []string `json:"congestion_control_available,omitempty"`
+	BBR         bool     `json:"bbr_available"`
+	Resolvers   []string `json:"resolvers,omitempty"`
+	ResolverIP  string   `json:"public_resolver_ip,omitempty"`
+	ResolverCC  string   `json:"public_resolver_country,omitempty"`
 }
 
 // Trace — трассировка до одной цели. Note объясняет, почему хопов нет или

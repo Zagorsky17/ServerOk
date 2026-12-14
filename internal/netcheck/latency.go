@@ -22,6 +22,7 @@ package netcheck
 import (
 	"context"
 	"fmt"
+	"github.com/Zagorsky17/ServerOk/internal/netutil"
 	"net"
 	"os"
 	"sort"
@@ -155,7 +156,7 @@ func tcpPing(ctx context.Context, host string, count int) (float64, float64, err
 			break
 		}
 		start := time.Now()
-		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+		conn, err := d.DialContext(ctx, netutil.Network(ctx), net.JoinHostPort(host, "443"))
 		if err != nil {
 			continue
 		}

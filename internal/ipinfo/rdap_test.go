@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // rdap_test.go — разбор ответа RDAP на фикстуре, повторяющей реальный ответ
@@ -44,6 +45,9 @@ func TestLookupRDAPParsesRecord(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	saved := registryClient
+	registryClient = func(time.Duration) *http.Client { return srv.Client() }
+	defer func() { registryClient = saved }()
 	old := rdapEndpoints
 	rdapEndpoints = []struct {
 		name string
@@ -88,6 +92,9 @@ func TestLookupRDAPRejectsMalformedAddress(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	saved := registryClient
+	registryClient = func(time.Duration) *http.Client { return srv.Client() }
+	defer func() { registryClient = saved }()
 	old := rdapEndpoints
 	rdapEndpoints = []struct {
 		name string
@@ -102,5 +109,16 @@ func TestLookupRDAPRejectsMalformedAddress(t *testing.T) {
 	}
 	if called {
 		t.Error("a request was issued for a malformed address")
+	}
+}
+
+func TestDomainRecord(t *testing.T) {
+	b := []byte(`{"ldhName":"EXAMPLE.TEST","events":[{"eventAction":"registration","eventDate":"2024-01-02T03:04:05Z"}],"nameservers":[{"ldhName":"NS.TEST"}],"entities":[{"roles":["registrar"],"vcardArray":["vcard",[["fn",{},"text","Demo"]]]}]}`)
+	d, err := parseDomain(b, "example.test")
+	if err != nil || d.Registered != "2024-01-02" || d.Registrar == nil || d.Registrar.Name != "Demo" || len(d.NameServers) != 1 || d.NameServers[0] != "ns.test" {
+		t.Fatal(d, err)
+	}
+	if _, err := parseDomain(b, "wrong.test"); err == nil {
+		t.Fatal("mismatched domain")
 	}
 }

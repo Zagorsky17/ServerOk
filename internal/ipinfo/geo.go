@@ -103,7 +103,7 @@ func LookupGeo(ctx context.Context, f netutil.Family) (*report.Geo, error) {
 // вызов whois. Проверка обязана оставаться здесь, а не у потребителей.
 func sanitize(g *report.Geo, family netutil.Family) error {
 	parsed := net.ParseIP(strings.TrimSpace(g.IP))
-	if !publicIP(parsed) || (family == netutil.IPv4 && parsed.To4() == nil) || (family == netutil.IPv6 && parsed.To4() != nil) {
+	if !netutil.PublicIP(parsed) || (family == netutil.IPv4 && parsed.To4() == nil) || (family == netutil.IPv6 && parsed.To4() != nil) {
 		return fmt.Errorf("provider %s returned a malformed address %q", g.Source, report.Truncate(g.IP, 40))
 	}
 	g.IP = parsed.String()
@@ -301,7 +301,7 @@ func SummaryFields(g *report.Geo) (org, location, region string) {
 // сервисы. Аргумент проверяется до запроса.
 func LookupGeoIP(ctx context.Context, ip string) (*report.Geo, error) {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
-	if !publicIP(parsed) {
+	if !netutil.PublicIP(parsed) {
 		return nil, fmt.Errorf("not a public IP address: %q", report.Truncate(ip, 40))
 	}
 	c := netutil.Client(netutil.Any, lookupTimeout)
@@ -314,14 +314,6 @@ func LookupGeoIP(ctx context.Context, ip string) (*report.Geo, error) {
 		return nil, errors.New("geolocation address mismatch")
 	}
 	return g, nil
-}
-
-func publicIP(ip net.IP) bool {
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return false
-	}
-	v := ip.To4()
-	return v == nil || (v[0] != 0 && v[0] < 224 && !(v[0] == 100 && v[1]&192 == 64))
 }
 
 // VerifyGeo compares independent HTTPS answers only for the explicit IP test.

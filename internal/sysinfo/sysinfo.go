@@ -38,7 +38,7 @@ import (
 // результат даже на урезанном контейнере без сети.
 func Collect(ctx context.Context, skipIPv6 bool) (*report.System, error) {
 	s := &report.System{
-		Arch:     runtime.GOARCH,
+		Arch: runtime.GOARCH, IPv6Skipped: skipIPv6,
 		ArchBits: archBits(),
 	}
 
@@ -67,7 +67,7 @@ func Collect(ctx context.Context, skipIPv6 bool) (*report.System, error) {
 	if f := cpuFreq(); f > 0 {
 		s.CPUFreqMHz = f
 	}
-	s.AESNI, s.VirtExt = cpuFeatures()
+	s.AESNI, s.VirtExt, s.FlagsKnown = cpuFeatures()
 
 	// --- память и диски ---
 	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
@@ -105,7 +105,7 @@ func Collect(ctx context.Context, skipIPv6 bool) (*report.System, error) {
 		s.Virtualization = v
 	}
 	if s.Virtualization == "" {
-		s.Virtualization = "Dedicated"
+		s.Virtualization = "Unknown"
 	}
 
 	// --- связность и «личность» адреса ---
