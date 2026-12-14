@@ -52,7 +52,7 @@ func Speed(mbps float64) string {
 }
 
 // MBs печатает скорость диска в МБ/с.
-func MBs(v float64) string { return fmt.Sprintf("%.1f MB/s", v) }
+func MBs(v float64) string { return fmt.Sprintf("%.1f MiB/s", v) }
 
 // Latency печатает время отклика; прочерк означает «не измерено».
 func Latency(ms float64) string {
@@ -111,4 +111,12 @@ func SpeedMethodLabel(method, set string) string {
 		set = "default"
 	}
 	return MethodTitle(method) + " · nodes: " + set
+}
+
+func (n SpeedNode) Details() string {
+	id := n.ID
+	if id != "" {
+		id = "#" + id
+	}
+	return JoinNonEmpty(" · ", n.Requested, id, n.Sponsor, "payload "+HumanBytes(uint64(n.DownBytes+n.UploadBytes)))
 }

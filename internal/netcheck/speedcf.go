@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,7 +76,18 @@ func cloudflareSpeedtest(ctx context.Context, limitBytes int64, onResult func(re
 	defer client.CloseIdleConnections()
 
 	status("speedtest: locating the nearest Cloudflare edge")
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	row := report.SpeedNode{Name: "Cloudflare"}
+	finish := func(err error) (*report.Speedtest, error) {
+		if err != nil {
+			row.Failed = true
+			row.Err = err.Error()
+		}
+		if onResult != nil {
+			onResult(row)
+		}
+		return &report.Speedtest{Method: MethodCloudflare, Nodes: []report.SpeedNode{row}}, err
+	}
 	if colo, loc := cfEdge(ctx, client); colo != "" {
 		row.Name = "Cloudflare · " + colo
 		row.Sponsor = report.JoinNonEmpty(" ", "Cloudflare", loc)
@@ -85,31 +97,25 @@ func cloudflareSpeedtest(ctx context.Context, limitBytes int64, onResult func(re
 	status("speedtest: %s latency", row.Name)
 	latency, err := cfLatency(ctx, client)
 	if err != nil {
-		return nil, err
+		return finish(err)
 	}
 	row.LatencyMs = float64(latency.Microseconds()) / 1000
 
 	status("speedtest: %s download", row.Name)
 	down, err := cfMeasure(ctx, client, false, cfDownWindow, cfDownChunk, budget-budget/3, &row.DownBytes)
 	if err != nil {
-		return nil, err
+		return finish(err)
 	}
 	row.DownMbps = down
 
 	status("speedtest: %s upload", row.Name)
 	up, err := cfMeasure(ctx, client, true, cfUpWindow, cfUpChunk, budget/3, &row.UploadBytes)
 	if err != nil {
-		return nil, err
+		return finish(err)
 	}
 	row.UploadMbps = up
 
-	if row.DownMbps <= 0 || row.UploadMbps <= 0 {
-		return nil, errors.New("cloudflare reported zero throughput")
-	}
-	if onResult != nil {
-		onResult(row)
-	}
-	return &report.Speedtest{Method: MethodCloudflare, Nodes: []report.SpeedNode{row}}, nil
+	return finish(nil)
 }
 
 // cfEdge спрашивает у Cloudflare, в какой дата-центр мы попали. Ответ —
@@ -146,6 +152,9 @@ func cfLatency(ctx context.Context, client *http.Client) (time.Duration, error) 
 		}
 		start := time.Now()
 		if _, err := cfTransfer(ctx, client, 0, false, nil); err != nil {
+			if errors.Is(err, errRateLimit) {
+				return 0, err
+			}
 			continue
 		}
 		if d := time.Since(start); best == 0 || d < best {
@@ -160,7 +169,7 @@ func cfLatency(ctx context.Context, client *http.Client) (time.Duration, error) 
 
 // cfDownload и cfUpload меряют приём и отдачу за фиксированное окно.
 func cfMeasure(ctx context.Context, client *http.Client, upload bool, length time.Duration, chunk, budget int64, used *int64) (float64, error) {
-	w := window{streams: cfStreams, length: length, warmup: cfWarmup, budget: budget, used: used}
+	w := window{upload: upload, streams: cfStreams, length: length, warmup: cfWarmup, budget: budget, used: used}
 	return measureWindow(ctx, w, func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
 		return cfTransfer(ctx, client, min(remaining, chunk), upload, moved)
 	})
@@ -174,50 +183,12 @@ func cfMeasure(ctx context.Context, client *http.Client, upload bool, length tim
 // десятки мегабайт — это OOM.
 func cfTransfer(ctx context.Context, client *http.Client, size int64, upload bool, moved *atomic.Int64) (int64, error) {
 	method, url := http.MethodGet, fmt.Sprintf("%s/__down?bytes=%d", cfBase, size)
-	var body io.Reader
 	if upload {
 		method, url = http.MethodPost, cfBase+"/__up"
-		body = &zeroReader{left: size, moved: moved}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("User-Agent", netutil.UserAgent)
-	if upload {
-		// Длину выставляем явно: иначе Go отправит chunked-кодирование, а
-		// оно добавляет к каждому куску служебные байты и смазывает замер.
-		req.ContentLength = size
-		req.Header.Set("Content-Type", "application/octet-stream")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	// Код ответа проверяется ДО чтения тела. Cloudflare отвечает 403 на
-	// слишком крупный запрос и при срабатывании защиты от частых обращений,
-	// причём тело такого ответа — один байт. Посчитав его как переданные
-	// данные, тест показывал бы «0.00 Mbps» вместо внятной ошибки.
-	if resp.StatusCode == http.StatusTooManyRequests {
-		// Так отвечают на слишком частые прогоны подряд. Формулировка важна:
-		// «HTTP 429» в отчёте выглядит как поломка канала, хотя лечится это
-		// паузой в несколько минут.
-		return 0, errors.New("cloudflare rate limit — try again in a few minutes")
-	}
-	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("cloudflare returned HTTP %d", resp.StatusCode)
-	}
-	if upload {
-		// На отдаче объём передачи — это тело запроса, его уже посчитал
-		// zeroReader; ответ пустой.
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return size, nil
-	}
-	return io.Copy(countingWriter{moved}, io.LimitReader(resp.Body, size))
+	return transferHTTP(ctx, client, method, url, size, moved, size)
 }
 
-// countingWriter прибавляет прошедшие байты к счётчику и выбрасывает данные.
 type countingWriter struct{ n *atomic.Int64 }
 
 func (w countingWriter) Write(p []byte) (int, error) {
@@ -230,12 +201,16 @@ func (w countingWriter) Write(p []byte) (int, error) {
 // zeroReader отдаёт left нулевых байт, ни разу не выделяя буфер под весь
 // объём: тело запроса на десятки мегабайт иначе целиком лежало бы в памяти.
 type zeroReader struct {
-	left  int64
-	moved *atomic.Int64
+	mu     sync.Mutex
+	closed bool
+	left   int64
+	moved  *atomic.Int64
 }
 
 func (z *zeroReader) Read(p []byte) (int, error) {
-	if z.left <= 0 {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.closed || z.left <= 0 {
 		return 0, io.EOF
 	}
 	if int64(len(p)) > z.left {
@@ -249,4 +224,11 @@ func (z *zeroReader) Read(p []byte) (int, error) {
 		z.moved.Add(int64(len(p)))
 	}
 	return len(p), nil
+}
+
+func (z *zeroReader) Close() error {
+	z.mu.Lock()
+	z.closed = true
+	z.mu.Unlock()
+	return nil
 }

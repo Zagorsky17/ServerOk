@@ -82,10 +82,15 @@ func onlineOffline(b bool) string {
 // IOPS. Если размер теста был уменьшен из-за нехватки места, об этом
 // печатается пометка — иначе цифры нельзя сравнивать с чужими.
 func PrintDisk(d *DiskIO) {
+	ui.KV("Directory", d.Path+" ("+d.Filesystem+")")
+	ui.KV("Write per run", HumanBytes(d.TestSize))
+	ui.KV("Sync", d.Sync)
 	for i, r := range d.Runs {
 		ui.KV(fmt.Sprintf("I/O Speed(%s run)", ordinal(i+1)), MBs(r))
 	}
-	ui.KV("I/O Speed(average)", MBs(d.Average))
+	if len(d.Runs) > 0 {
+		ui.KV("Median / range", MBs(d.Median)+" / "+MBs(d.Spread))
+	}
 	if d.RandWrIOPS > 0 {
 		ui.KV("4K Rand Write", fmt.Sprintf("%.0f IOPS", d.RandWrIOPS))
 	}
@@ -152,6 +157,7 @@ func PrintSpeedtestHeader(method, set string) {
 // чтобы пользователь видел прогресс, а не ждал минуты в тишине.
 // У неудачного узла в третьей колонке показывается причина.
 func PrintSpeedNode(n SpeedNode) {
+	defer ui.Note(n.Details())
 	if n.Failed {
 		ui.Row(speedWidths, ui.Purple(Truncate(n.Name, 18)), ui.Red("Test failed"), ui.Dim(Truncate(n.Err, 30)), "")
 		return

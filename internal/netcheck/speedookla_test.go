@@ -169,3 +169,36 @@ func TestCFBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectedUpload(t *testing.T) {
+	for _, code := range []int{302, 429, 503} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		var moved atomic.Int64
+		_, err := ooklaTransfer(t.Context(), srv.Client(), srv.URL, 1024, &moved, 1024)
+		srv.Close()
+		if err == nil || code == 429 && !errors.Is(err, errRateLimit) {
+			t.Fatal(code, err)
+		}
+	}
+	var used int64
+	v, err := measureWindow(t.Context(), window{upload: true, streams: 1, budget: 4 << 20, length: time.Second, used: &used}, func(_ context.Context, m *atomic.Int64, left int64) (int64, error) {
+		m.Add(left)
+		if m.Load() > 1<<20 {
+			return 0, errRateLimit
+		}
+		return left, nil
+	})
+	if !errors.Is(err, errRateLimit) || v != 0 || used <= 1<<20 {
+		t.Fatal(v, used, err)
+	}
+}
+func TestServerSelection(t *testing.T) {
+	servers := speedtest.Servers{{Name: "Paris", Country: "United States"}, {Name: "Lyon", Country: "France"}, {Name: "Paris", Country: "France", ID: "2"}}
+	got := matchServers(servers, node{Search: "Paris", Country: "France"})
+	if len(got) != 1 || got[0].ID != "2" {
+		t.Fatal(got)
+	}
+	if PayloadLimit("cf", "full", 0) != 450<<20 || PayloadLimit("ookla", "fast", 0) != 3456<<20 || PayloadLimit("ookla", "fast", 5) != 5 {
+		t.Fatal("payload")
+	}
+}

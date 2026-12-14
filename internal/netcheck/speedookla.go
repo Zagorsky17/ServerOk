@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -78,9 +79,10 @@ func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string
 		return 0, 0, err
 	}
 
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status("speedtest: %s upload", label)
 	up, err = measureWindow(ctx,
-		window{streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: budget / 3, used: &row.UploadBytes},
+		window{upload: true, streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: budget / 3, used: &row.UploadBytes},
 		func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
 			return ooklaTransfer(ctx, client, upURL, min(ooklaUpChunk, remaining), moved, remaining)
 		})
@@ -151,7 +153,7 @@ func resolveRedirect(ctx context.Context, client *http.Client, target string) st
 // Тело ответа уходит в io.Discard, а не в память: на 512 МБ VPS буфер на
 // десятки мегабайт — это OOM.
 func ooklaTransfer(ctx context.Context, client *http.Client, target string, size int64, moved *atomic.Int64, remaining int64) (int64, error) {
-	method, body := http.MethodGet, io.Reader(nil)
+	method := http.MethodGet
 	if size > 0 {
 		method = http.MethodPost
 	} else {
@@ -159,17 +161,25 @@ func ooklaTransfer(ctx context.Context, client *http.Client, target string, size
 		// иначе замеряется не канал до сервера, а канал до кеша.
 		target = fmt.Sprintf("%s?x=%d", target, rand.Int63())
 	}
-	if size > 0 {
-		body = &zeroReader{left: size, moved: moved}
+	return transferHTTP(ctx, client, method, target, size, moved, remaining)
+}
+
+var errRateLimit = errors.New("HTTP 429: rate limit")
+
+func transferHTTP(ctx context.Context, client *http.Client, method, target string, size int64, moved *atomic.Int64, limit int64) (int64, error) {
+	var body io.Reader
+	upload := method == http.MethodPost
+	reader := &zeroReader{left: size, moved: moved}
+	if upload {
+		body = reader
+		defer reader.Close()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("User-Agent", netutil.UserAgent)
-	if size > 0 {
-		// Длину выставляем явно: иначе Go отправит chunked-кодирование, а
-		// оно добавляет к каждому куску служебные байты и смазывает замер.
+	if upload {
 		req.ContentLength = size
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
@@ -178,25 +188,24 @@ func ooklaTransfer(ctx context.Context, client *http.Client, target string, size
 		return 0, err
 	}
 	defer resp.Body.Close()
-	// Код ответа проверяется ДО чтения тела: страница ошибки — это несколько
-	// сотен байт, и, посчитав их как переданные данные, замер показал бы
-	// правдоподобную ерунду вместо отказа. Библиотека этой проверки не делает,
-	// и сервер, потерявший файлы для приёма, выглядел у неё «медленным».
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode == 429 {
+		return 0, errRateLimit
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, fmt.Errorf("server returned HTTP %d", resp.StatusCode)
 	}
-	if size > 0 {
-		// На отдаче объём передачи — это тело запроса, его уже посчитал
-		// zeroReader; ответ пустой.
-		_, _ = io.Copy(io.Discard, resp.Body)
+	if upload {
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
+			return 0, err
+		}
+		reader.Close()
+		if reader.left != 0 || resp.Request.Method != method {
+			return 0, errors.New("incomplete upload")
+		}
 		return size, nil
 	}
-	n, err := io.Copy(countingWriter{moved}, io.LimitReader(resp.Body, remaining))
-	if err != nil {
-		return n, err
+	if limit > 0 && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return 0, errors.New("unexpected HTML response")
 	}
-	if n == 0 {
-		return 0, errors.New("server sent an empty body")
-	}
-	return n, nil
+	return io.Copy(countingWriter{moved}, io.LimitReader(resp.Body, limit))
 }
