@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"syscall"
@@ -271,11 +272,11 @@ func pickServers(ctx context.Context, base *speedtest.Speedtest, n node) ([]*spe
 		if err != nil {
 			return nil, err
 		}
-		targets, err := servers.FindServer(nil)
-		if err != nil || len(targets) == 0 {
+		targets := matchServers(servers, n)
+		if len(targets) == 0 {
 			return nil, errors.New("no nearby server")
 		}
-		alive := reachable(ctx, limit(targets, 6), 2)
+		alive := reachable(ctx, targets, 2)
 		if len(alive) == 0 {
 			return nil, errors.New("no reachable nearby server")
 		}
@@ -359,6 +360,10 @@ func fetchServerList(ctx context.Context, c *speedtest.Speedtest) (speedtest.Ser
 }
 
 func matchServers(servers speedtest.Servers, n node) []*speedtest.Server {
+	if n.Search == "" {
+		// FindServer(nil) оставляет только один узел, даже если на пинг быстрее всех ответила страница ошибки.
+		return limit(*servers.Available(), 6)
+	}
 	var matched []*speedtest.Server
 	for _, s := range servers {
 		city, _, _ := strings.Cut(s.Name, ",")
@@ -403,12 +408,17 @@ func reachable(ctx context.Context, candidates []*speedtest.Server, want int) []
 	// отправить его и завершиться, а не залипнуть на отправке навсегда.
 	results := make(chan probe, len(candidates))
 	for i, s := range candidates {
-		go func(i int, host string) {
+		go func(i int, uploadURL string) {
+			// Рабочий upload.php может отвечать 404 на GET. Для пробы у Ookla есть latency.txt.
+			target, err := url.JoinPath(uploadURL, "..", "latency.txt")
+			if err != nil {
+				results <- probe{i, false}
+				return
+			}
 			client := netutil.Client(netutil.Any, 5*time.Second)
 			defer client.CloseIdleConnections()
-			// Некоторые серверы принимают только POST.
-			r, err := netutil.Get(pctx, client, host, 4<<10, nil)
-			results <- probe{i, err == nil && (r.Status/100 == 2 || r.Status == 405)}
+			r, err := netutil.Get(pctx, client, target, 64, nil)
+			results <- probe{i, err == nil && r.Status == 200 && strings.TrimSpace(r.Text()) == "test=test"}
 		}(i, s.URL)
 	}
 
