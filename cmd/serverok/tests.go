@@ -12,6 +12,7 @@ import (
 	"github.com/Zagorsky17/ServerOk/internal/report"
 	"github.com/Zagorsky17/ServerOk/internal/runner"
 	"github.com/Zagorsky17/ServerOk/internal/sysinfo"
+	"github.com/Zagorsky17/ServerOk/internal/ui"
 	"github.com/Zagorsky17/ServerOk/internal/unblock"
 	"github.com/Zagorsky17/ServerOk/internal/whois"
 )
@@ -73,11 +74,12 @@ func buildRegistry() *runner.Registry {
 			ID: "disk", Title: "Disk I/O Speed", Order: 40,
 			Run: func(c *runner.Context) error {
 				res, err := bench.Disk(c, c.Opts.DiskPath, c.Opts.DiskSize, 3, c.Status)
-				if err != nil {
-					return err
-				}
 				c.Rep.Disk = res
-				return nil
+				if err != nil && !c.Opts.Quiet && res != nil && len(res.Runs) > 0 {
+					c.ClearStatus()
+					report.PrintDisk(res)
+				}
+				return err
 			},
 			Print: func(r *report.Report) { report.PrintDisk(r.Disk) },
 		},
@@ -86,6 +88,9 @@ func buildRegistry() *runner.Registry {
 			Run: func(c *runner.Context) error {
 				// Speedtest печатает себя сам: строки появляются по мере
 				// измерения узлов, поэтому поле Print у этого теста nil.
+				if !c.Opts.Quiet {
+					ui.Note("Test payload up to " + report.HumanBytes(netcheck.PayloadLimit(c.Opts.SpeedMethod, c.Opts.Nodes, c.Opts.TrafficLimit)) + " plus protocol overhead")
+				}
 				printed := false
 				onResult := func(n report.SpeedNode) {
 					if c.Opts.Quiet {

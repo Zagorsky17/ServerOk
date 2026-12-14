@@ -142,6 +142,10 @@ type MemBench struct {
 // DiskIO — результаты дисковых замеров: три последовательные записи (как в
 // bench.sh), их среднее и, если получилось измерить, 4K random write IOPS.
 type DiskIO struct {
+	Filesystem  string    `json:"filesystem"`
+	Sync        string    `json:"sync"`
+	Median      float64   `json:"median_mib_s"`
+	Spread      float64   `json:"spread_mib_s"`
 	Path        string    `json:"path"`
 	BlockSize   uint64    `json:"block_size_bytes"`
 	TestSize    uint64    `json:"test_size_bytes"`
@@ -170,6 +174,7 @@ type Speedtest struct {
 // SpeedNode — результат по одному узлу. Failed=true означает, что ни один
 // из живых серверов города не отдал корректных цифр; причина — в Err.
 type SpeedNode struct {
+	Requested   string  `json:"requested,omitempty"`
 	UploadBytes int64   `json:"upload_bytes"`
 	DownBytes   int64   `json:"download_bytes"`
 	Name        string  `json:"name"`

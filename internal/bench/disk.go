@@ -13,10 +13,13 @@ package bench
 
 import (
 	"context"
+	crand "crypto/rand"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
@@ -34,13 +37,7 @@ const (
 	randomWrites    = 1500      // сколько таких записей выполняем
 )
 
-// Disk измеряет скорость последовательной записи (runs прогонов) и, если
-// получится, 4K IOPS случайной записи.
-//
-// Файлы создаются в path (по умолчанию — текущий каталог, как в bench.sh) и
-// удаляются в любом случае, включая Ctrl+C. Если свободного места меньше
-// полутора объёмов теста, объём уменьшается, и об этом сообщается в отчёте —
-// иначе цифры несопоставимы с чужими прогонами.
+// Disk оставляет резерв minFreeSpace и сохраняет результаты завершённых прогонов.
 func Disk(ctx context.Context, path string, size uint64, runs int, status func(string, ...any)) (*report.DiskIO, error) {
 	if path == "" {
 		path = defaultDiskPath()
@@ -52,146 +49,136 @@ func Disk(ctx context.Context, path string, size uint64, runs int, status func(s
 		size = defaultTestSize
 	}
 
-	res := &report.DiskIO{Path: path, BlockSize: defaultBlock, TestSize: size}
-	// Проверка свободного места: тест не должен доводить раздел до нуля.
-	if u, err := disk.UsageWithContext(ctx, path); err == nil {
-		if u.Free < minFreeSpace {
-			return nil, fmt.Errorf("not enough free space on %s (%s available)", path, report.HumanBytes(u.Free))
-		}
-		if u.Free < size*3/2 {
-			res.TestSize = reducedSize
-			res.ReducedSize = true
-		}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
 	}
-
-	// Буфер заполняется ненулевыми данными: файловые системы со сжатием или
-	// поддержкой разрежённых файлов могут «схлопнуть» запись нулей и выдать
-	// фантастическую скорость.
-	buf := make([]byte, defaultBlock)
-	for i := range buf {
-		buf[i] = byte(i)
-	}
-
-	for i := 0; i < runs; i++ {
+	res := &report.DiskIO{Path: absolute, BlockSize: defaultBlock, TestSize: size, Sync: "fsync per run, every 32 random writes"}
+	check := func(bytes uint64, reduce bool) error {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
+		}
+		u, err := disk.UsageWithContext(ctx, absolute)
+		if err != nil {
+			return fmt.Errorf("check free space: %w", err)
+		}
+		res.Filesystem = u.Fstype
+		if res.Filesystem == "" {
+			res.Filesystem = "unknown"
+		}
+		if !fitsDisk(u.Free, bytes) {
+			if reduce && bytes > reducedSize && fitsDisk(u.Free, reducedSize) {
+				res.TestSize = reducedSize
+				res.ReducedSize = true
+				return nil
+			}
+			return fmt.Errorf("insufficient free space on %s (%s available)", absolute, report.HumanBytes(u.Free))
+		}
+		return nil
+	}
+	buf := make([]byte, defaultBlock)
+	for i := 0; i < runs; i++ {
+		if err := check(res.TestSize, i == 0); err != nil {
+			return res, err
 		}
 		status("disk: sequential write run %d/%d (%s)", i+1, runs, report.HumanBytes(res.TestSize))
-		mbs, err := sequentialWrite(ctx, path, buf, res.TestSize)
+		mbs, err := sequentialWrite(ctx, absolute, buf, res.TestSize)
 		if err != nil {
-			return nil, err
+			return res, err
 		}
 		res.Runs = append(res.Runs, mbs)
-		res.Average += mbs
+		res.Average += (mbs - res.Average) / float64(i+1)
+		res.Median = median(res.Runs)
+		res.Spread = slices.Max(res.Runs) - slices.Min(res.Runs)
 	}
-	if len(res.Runs) > 0 {
-		res.Average /= float64(len(res.Runs))
-	}
-
 	status("disk: 4K random write")
-	iops, err := randomWrite(ctx, path)
-	switch {
-	case err == nil:
-		res.RandWrIOPS = iops
-	case ctx.Err() != nil:
-		// Прерывание пользователем: отдаём ошибку, чтобы runner отметил тест
-		// как незавершённый, а не сделал вид, что IOPS просто не измерились.
-		return nil, ctx.Err()
+	if err = check(randomFileSize, false); err == nil {
+		res.RandWrIOPS, err = randomWrite(ctx, absolute)
+	}
+	if err != nil {
+		return res, fmt.Errorf("random write: %w", err)
 	}
 	return res, nil
 }
 
-// sequentialWrite пишет total байт блоками и один раз делает Sync.
-//
-// Sync обязателен: без него измерялась бы скорость страничного кэша, а не
-// диска. На macOS File.Sync выполняет F_FULLFSYNC, на Linux — fsync, то есть
-// поведение соответствует `dd conv=fdatasync`.
-func sequentialWrite(ctx context.Context, dir string, block []byte, total uint64) (float64, error) {
+func fitsDisk(free, size uint64) bool {
+	return free >= minFreeSpace && size <= free-minFreeSpace
+}
+
+func median(values []float64) float64 {
+	v := slices.Clone(values)
+	slices.Sort(v)
+	return (v[len(v)/2] + v[(len(v)-1)/2]) / 2
+}
+
+func removeTemp(f *os.File) error {
+	return errors.Join(f.Close(), os.Remove(f.Name()))
+}
+
+func sequentialWrite(ctx context.Context, dir string, block []byte, total uint64) (speed float64, err error) {
 	f, err := os.CreateTemp(dir, ".serverok-io-*")
 	if err != nil {
-		return 0, fmt.Errorf("cannot write to %s: %w", dir, err)
+		return 0, err
 	}
-	name := f.Name()
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(name)
-	}()
+	defer func() { err = errors.Join(err, removeTemp(f)) }()
+	return writeBlocks(ctx, f, block, total)
+}
 
-	start := time.Now()
-	var written uint64
-	for written < total {
+func writeBlocks(ctx context.Context, f *os.File, block []byte, total uint64) (float64, error) {
+	var elapsed time.Duration
+	for written := uint64(0); written < total; {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		n, err := f.Write(block)
+		b := block[:min(total-written, uint64(len(block)))]
+		crand.Read(b)
+		start := time.Now()
+		n, err := f.Write(b)
+		elapsed += time.Since(start)
 		if err != nil {
 			return 0, err
 		}
 		written += uint64(n)
 	}
+	start := time.Now()
 	if err := f.Sync(); err != nil {
 		return 0, err
 	}
-	elapsed := time.Since(start).Seconds()
+	elapsed += time.Since(start)
 	if elapsed <= 0 {
 		return 0, fmt.Errorf("timer resolution too low")
 	}
-	return float64(written) / (1024 * 1024) / elapsed, nil
+	return float64(total) / (1 << 20) / elapsed.Seconds(), nil
 }
 
-// randomWrite измеряет IOPS случайной записи блоками по 4 КиБ.
-//
-// Два принципиальных момента (оба были найдены на ревью):
-//  1. Смещения генерируются ДО запуска секундомера — иначе в измерение
-//     попадает работа генератора случайных чисел.
-//  2. Смещения выровнены по размеру блока: невыровненная запись заставляет
-//     устройство делать read-modify-write, и это уже не «4K запись».
-//
-// Sync делается не после каждой записи, а раз в 32: посинхронная запись
-// меряла бы задержку сброса кэша, а не пропускную способность.
-func randomWrite(ctx context.Context, dir string) (float64, error) {
+func randomWrite(ctx context.Context, dir string) (iops float64, err error) {
 	f, err := os.CreateTemp(dir, ".serverok-rnd-*")
 	if err != nil {
 		return 0, err
 	}
-	name := f.Name()
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(name)
-	}()
-
+	defer func() { err = errors.Join(err, removeTemp(f)) }()
 	if err := f.Truncate(randomFileSize); err != nil {
 		return 0, err
 	}
-	block := make([]byte, randomBlock)
-	for i := range block {
-		block[i] = byte(i)
-	}
-
-	slots := randomFileSize / randomBlock
+	data := make([]byte, randomBlock*randomWrites)
+	crand.Read(data)
 	offsets := make([]int64, randomWrites)
 	for i := range offsets {
-		offsets[i] = int64(rand.IntN(slots)) * randomBlock
+		offsets[i] = int64(rand.IntN(randomFileSize/randomBlock)) * randomBlock
 	}
-
 	start := time.Now()
 	for i, off := range offsets {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if _, err := f.WriteAt(block, off); err != nil {
+		if _, err := f.WriteAt(data[i*randomBlock:(i+1)*randomBlock], off); err != nil {
 			return 0, err
 		}
-		// Sync раз в 32 записи: синхронизация после каждой превратила бы тест
-		// в замер задержки сброса кэша, а не пропускной способности.
-		if i%32 == 31 {
+		if i%32 == 31 || i == len(offsets)-1 {
 			if err := f.Sync(); err != nil {
 				return 0, err
 			}
 		}
-	}
-	if err := f.Sync(); err != nil {
-		return 0, err
 	}
 	elapsed := time.Since(start).Seconds()
 	if elapsed <= 0 {

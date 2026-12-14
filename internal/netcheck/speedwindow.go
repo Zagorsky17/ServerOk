@@ -28,6 +28,7 @@ type transferFunc func(ctx context.Context, moved *atomic.Int64, remaining int64
 
 // window — параметры замера одного направления.
 type window struct {
+	upload  bool
 	streams int           // сколько передач идёт параллельно
 	length  time.Duration // длительность окна
 	warmup  time.Duration // сколько отбрасывается на разгон TCP
@@ -56,17 +57,21 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 	deadline := time.Now().Add(w.length)
 
 	var (
-		moved     atomic.Int64
-		warmBytes atomic.Int64
-		warmNanos atomic.Int64
-		wg        sync.WaitGroup
-		mu        sync.Mutex
-		first     error
+		moved, confirmed atomic.Int64
+		warmBytes        atomic.Int64
+		warmNanos        atomic.Int64
+		wg               sync.WaitGroup
+		mu               sync.Mutex
+		first            error
 	)
 	// Снимок счётчика на границе разгона: вычитая его, получаем «чистый»
 	// участок замера.
 	timer := time.AfterFunc(w.warmup, func() {
-		warmBytes.Store(moved.Load())
+		if w.upload {
+			warmBytes.Store(confirmed.Load())
+		} else {
+			warmBytes.Store(moved.Load())
+		}
 		warmNanos.Store(time.Now().UnixNano())
 	})
 	defer timer.Stop()
@@ -85,9 +90,19 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 				remaining++
 			}
 			for time.Now().Before(deadline) && remaining > 0 && ctx.Err() == nil {
-				n, err := transfer(ctx, &moved, remaining)
-				if err == nil && (n <= 0 || n > remaining) {
+				chunk := remaining
+				if w.upload {
+					chunk = min(chunk, 1<<20)
+					if confirmed.Load() == 0 {
+						chunk = min(chunk, 64<<10)
+					}
+				}
+				n, err := transfer(ctx, &moved, chunk)
+				if err == nil && (n <= 0 || n > chunk) {
 					err = errors.New("invalid transfer size")
+				}
+				if err == nil {
+					confirmed.Add(n)
 				}
 				remaining -= n
 				if err != nil {
@@ -96,6 +111,7 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 						mu.Lock()
 						if first == nil {
 							first = err
+							cancel()
 						}
 						mu.Unlock()
 					}
@@ -123,11 +139,14 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 	// вполне успешном замере.
 	timer.Stop()
 	total, warm, warmAt := moved.Load(), warmBytes.Load(), warmNanos.Load()
-	// Мегабайт — нижняя граница осмысленного замера. Меньше означает, что
-	// потоки умерли почти сразу (отказ, обрыв), и делить это на время нельзя:
-	// получится «0.00 Mbps» вместо честной ошибки.
-	if total < 1<<20 && first != nil {
+	if w.upload {
+		total = confirmed.Load()
+	}
+	if first != nil {
 		return 0, first
+	}
+	if total == 0 && w.upload {
+		return 0, errors.New("no upload acknowledged")
 	}
 	bytes, elapsed := total, time.Since(start)
 	if warmAt != 0 && total > warm {

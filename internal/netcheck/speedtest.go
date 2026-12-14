@@ -181,6 +181,7 @@ func ooklaSpeedtest(ctx context.Context, set string, limitBytes int64, onResult 
 	_, _ = base.FetchUserInfoContext(ctx)
 
 	out := &report.Speedtest{Method: MethodOokla, Set: strings.ToLower(strings.TrimSpace(set))}
+	failed := 0
 	for _, n := range nodes {
 		if ctx.Err() != nil {
 			// Время вышло: отдаём уже измеренные строки, а не теряем весь тест.
@@ -188,12 +189,18 @@ func ooklaSpeedtest(ctx context.Context, set string, limitBytes int64, onResult 
 		}
 		status("speedtest: %s", n.Label)
 		out.Nodes = append(out.Nodes, measureNode(ctx, base, n, perNode, status))
+		if out.Nodes[len(out.Nodes)-1].Failed {
+			failed++
+		}
 		if onResult != nil {
 			onResult(out.Nodes[len(out.Nodes)-1])
 		}
 	}
 	if len(out.Nodes) == 0 {
 		return nil, errors.New("no speedtest nodes were measured")
+	}
+	if failed > 0 {
+		return out, fmt.Errorf("%d of %d nodes failed", failed, len(out.Nodes))
 	}
 	return out, nil
 }
@@ -223,27 +230,26 @@ func measureNode(ctx context.Context, base *speedtest.Speedtest, n node, budget 
 			lastErr = err
 			continue
 		}
-		res := report.SpeedNode{Name: n.Label, Sponsor: srv.Sponsor, ID: srv.ID}
-		if n.Search == "" {
-			res.Name = report.Truncate(report.JoinNonEmpty(" · ", n.Label, srv.Name), 18)
-		}
-		res.LatencyMs = float64(srv.Latency.Microseconds()) / 1000
-
+		row.Name = report.JoinNonEmpty(", ", srv.Name, srv.Country)
+		row.Requested, row.Sponsor, row.ID = n.Label, srv.Sponsor, srv.ID
+		row.LatencyMs = float64(srv.Latency.Microseconds()) / 1000
 		up, down, err := ooklaMeasure(ctx, srv, status, n.Label, budget, &row)
 		if err != nil {
 			lastErr = err
+			if errors.Is(err, errRateLimit) {
+				break
+			}
 			continue
 		}
-		res.UploadBytes, res.DownBytes = row.UploadBytes, row.DownBytes
-		res.UploadMbps, res.DownMbps = up, down
+		row.UploadMbps, row.DownMbps = up, down
 
 		// Сервер ответил, но не передал ничего — это поломка, а не медленный
 		// канал; такой результат в отчёт пускать нельзя.
-		if res.UploadMbps <= 0 || res.DownMbps <= 0 {
+		if row.UploadMbps <= 0 || row.DownMbps <= 0 {
 			lastErr = errors.New("server reported zero throughput")
 			continue
 		}
-		return res
+		return row
 	}
 
 	row.Failed = true
@@ -318,7 +324,7 @@ func fetchServerList(ctx context.Context, c *speedtest.Speedtest) (speedtest.Ser
 	defer listMu.Unlock()
 
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 2; attempt++ {
 		delay := time.Until(lastList.Add(listGap))
 		if attempt > 0 {
 			delay = time.Duration(attempt) * 3 * time.Second
@@ -338,41 +344,50 @@ func fetchServerList(ctx context.Context, c *speedtest.Speedtest) (speedtest.Ser
 			return servers, nil
 		}
 		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if strings.Contains(err.Error(), "429") {
+			return nil, errRateLimit
+		}
 	}
-	// Разбор HTML как JSON — это и есть отказ по частоте запросов; писать в
-	// отчёт «invalid character» бессмысленно.
 	if strings.Contains(lastErr.Error(), "invalid character") {
-		return nil, errors.New("speedtest.net rate-limited the server list")
+		return nil, errors.New("invalid server list from speedtest.net")
 	}
 	return nil, lastErr
 }
 
-// matchServers ранжирует найденное: сначала серверы в нужном городе, затем в
-// нужной стране, затем всё остальное, что вернул поиск.
 func matchServers(servers speedtest.Servers, n node) []*speedtest.Server {
-	city := strings.ToLower(n.Search)
-	country := strings.ToLower(n.Country)
-	var inCity, inCountry, others []*speedtest.Server
+	var matched []*speedtest.Server
 	for _, s := range servers {
-		sc := strings.ToLower(s.Country)
-		switch {
-		case country != "" && !strings.Contains(sc, country):
-			others = append(others, s)
-		case strings.Contains(strings.ToLower(s.Name), city):
-			inCity = append(inCity, s)
-		default:
-			inCountry = append(inCountry, s)
+		city, _, _ := strings.Cut(s.Name, ",")
+		city = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(city)), "ã", "a")
+		if city == "frankfurt am main" {
+			city = "frankfurt"
+		}
+		country := strings.TrimSpace(s.Country)
+		if country == "South Korea" || country == "Korea, Republic of" {
+			country = "Korea"
+		}
+		if strings.EqualFold(city, n.Search) && strings.EqualFold(country, n.Country) {
+			matched = append(matched, s)
 		}
 	}
-	return limit(append(append(inCity, inCountry...), others...), 8)
+	return limit(matched, 6)
 }
 
-// reachable оставляет первые want серверов, чей HTTP-эндпоинт отвечает.
-//
-// Проверка именно HTTP, а не TCP: у мёртвых спонсоров порт нередко открыт
-// (соединение устанавливается), но приложение молчит — такой сервер съедал бы
-// всё время, отведённое на точку. Любой код ответа считается признаком жизни,
-// включая 404 и 500: у разных сборок Ookla разное поведение на GET.
+func PayloadLimit(method, set string, limit int64) uint64 {
+	total := int64(cfMaxDownload + cfMaxUpload)
+	if NormalizeMethod(method) == MethodOokla {
+		nodes, _ := resolveSet(set)
+		total = int64(len(nodes)) * (ooklaMaxDownload + ooklaMaxUpload)
+	}
+	if limit > 0 {
+		total = min(total, limit)
+	}
+	return uint64(total)
+}
+
 func reachable(ctx context.Context, candidates []*speedtest.Server, want int) []*speedtest.Server {
 	type probe struct {
 		idx int
@@ -390,10 +405,10 @@ func reachable(ctx context.Context, candidates []*speedtest.Server, want int) []
 		go func(i int, host string) {
 			client := netutil.Client(netutil.Any, 5*time.Second)
 			defer client.CloseIdleConnections()
-			// Любой ответ означает, что демон speedtest жив.
-			_, err := netutil.Get(pctx, client, "http://"+host+"/speedtest/upload.php", 4<<10, nil)
-			results <- probe{i, err == nil}
-		}(i, s.Host)
+			// Некоторые серверы принимают только POST.
+			r, err := netutil.Get(pctx, client, host, 4<<10, nil)
+			results <- probe{i, err == nil && (r.Status/100 == 2 || r.Status == 405)}
+		}(i, s.URL)
 	}
 
 	picker := newPrefixPicker(len(candidates), want)

@@ -72,10 +72,13 @@ func Markdown(r *Report) string {
 
 	if d := r.Disk; d != nil {
 		b.WriteString("## Disk I/O\n\n| Run | Speed |\n|---|---|\n")
+		mdf(&b, "| Directory | %s (%s) |\n| Size | %s |\n| Sync | %s |\n", d.Path, d.Filesystem, HumanBytes(d.TestSize), d.Sync)
 		for i, v := range d.Runs {
 			mdf(&b, "| %s run | %s |\n", ordinal(i+1), MBs(v))
 		}
-		mdf(&b, "| **Average** | **%s** |\n", MBs(d.Average))
+		if len(d.Runs) > 0 {
+			mdf(&b, "| Median | %s |\n| Max − min | %s |\n", MBs(d.Median), MBs(d.Spread))
+		}
 		if d.RandWrIOPS > 0 {
 			mdf(&b, "| 4K random write | %.0f IOPS |\n", d.RandWrIOPS)
 		}
@@ -87,11 +90,12 @@ func Markdown(r *Report) string {
 		mdf(&b, "Method: %s\n\n", SpeedMethodLabel(s.Method, s.Set))
 		b.WriteString("| Node | Upload | Download | Latency |\n|---|---|---|---|\n")
 		for _, n := range s.Nodes {
+			name := n.Name + " · " + n.Details()
 			if n.Failed {
-				mdf(&b, "| %s | Test failed | | |\n", n.Name)
+				mdf(&b, "| %s | Failed | %s | |\n", name, n.Err)
 				continue
 			}
-			mdf(&b, "| %s | %s | %s | %s |\n", n.Name, Speed(n.UploadMbps), Speed(n.DownMbps), Latency(n.LatencyMs))
+			mdf(&b, "| %s | %s | %s | %s |\n", name, Speed(n.UploadMbps), Speed(n.DownMbps), Latency(n.LatencyMs))
 		}
 		b.WriteString("\n")
 	}
