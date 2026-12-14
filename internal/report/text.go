@@ -15,12 +15,15 @@ import (
 	"github.com/Zagorsky17/ServerOk/internal/ui"
 )
 
-// Banner печатает шапку с версией и подсказкой по запуску — как в bench.sh.
-func Banner(version, usage string) {
-	ui.Header("ServerOk — VPS Benchmark & Diagnostics")
-	ui.KV(" Version", version)
-	ui.KV(" Usage", usage)
-	ui.Divider()
+func Banner(version string) { ui.Header("ServerOk · " + version) }
+
+func capacity(label string, total, used uint64) {
+	if total == 0 {
+		ui.KV(label, "none")
+		return
+	}
+	ui.KV(label, HumanBytes(used)+" / "+HumanBytes(total))
+	ui.Line("  " + ui.Bar(float64(used), float64(total)) + fmt.Sprintf(" %5.1f%% used", 100*float64(used)/float64(total)))
 }
 
 // PrintSystem печатает блок «железо и ОС» — тот самый экран, ради которого
@@ -38,9 +41,9 @@ func PrintSystem(s *System) {
 	}
 	ui.KVRaw("Hardware AES", capability(s.FlagsKnown, s.AESNI))
 	ui.KVRaw("VM-x/AMD-V", capability(s.FlagsKnown, s.VirtExt))
-	ui.KV("Total Disk", UsedOf(s.DiskTotal, s.DiskUsed))
-	ui.KV("Total RAM", UsedOf(s.RAMTotal, s.RAMUsed))
-	ui.KV("Total Swap", UsedOf(s.SwapTotal, s.SwapUsed))
+	capacity("Disk", s.DiskTotal, s.DiskUsed)
+	capacity("RAM", s.RAMTotal, s.RAMUsed)
+	capacity("Swap", s.SwapTotal, s.SwapUsed)
 	ui.KV("System Uptime", Uptime(s.UptimeSec))
 	ui.KV("Load Average", fmt.Sprintf("%.2f, %.2f, %.2f", s.LoadAvg[0], s.LoadAvg[1], s.LoadAvg[2]))
 	ui.KV("OS", s.OS)
@@ -78,8 +81,12 @@ func PrintDisk(d *DiskIO) {
 	ui.KV("Directory", d.Path+" ("+d.Filesystem+")")
 	ui.KV("Write per run", HumanBytes(d.TestSize))
 	ui.KV("Sync", d.Sync)
+	peak := 0.0
+	for _, v := range d.Runs {
+		peak = max(v, peak)
+	}
 	for i, r := range d.Runs {
-		ui.KV(fmt.Sprintf("I/O Speed(%s run)", ordinal(i+1)), MBs(r))
+		ui.Line(fmt.Sprintf(" Run %d ", i+1) + ui.Bar(r, peak) + " " + MBs(r))
 	}
 	if len(d.Runs) > 0 {
 		ui.KV("Median / range", MBs(d.Median)+" / "+MBs(d.Spread))
@@ -121,6 +128,8 @@ func PrintCPU(c *CPUBench) {
 		ui.Bold("Score"),
 		ui.Green(fmt.Sprintf("%.0f pts", c.Score.Single)),
 		ui.Green(fmt.Sprintf("%.0f pts", c.Score.Multi)))
+	ui.Line("  1 CPU  " + ui.Bar(c.Score.Single, max(c.Score.Single, c.Score.Multi)))
+	ui.Line("  All    " + ui.Bar(c.Score.Multi, max(c.Score.Single, c.Score.Multi)))
 	ui.KV("Threads used", fmt.Sprintf("%d (scaling x%.2f)", c.Threads, c.Score.Scaling))
 }
 
@@ -143,6 +152,9 @@ var speedWidths = []int{19, 18, 20, 12}
 // маршрутам, и без пометки скопированный на форум отчёт вводит в заблуждение.
 func PrintSpeedtestHeader(method, set string) {
 	ui.KV("Method", SpeedMethodLabel(method, set))
+	if ui.Width < 70 {
+		return
+	}
 	ui.Row(speedWidths, ui.Bold("Node Name"), ui.Bold("Upload Speed"), ui.Bold("Download Speed"), ui.Bold("Latency"))
 }
 
@@ -151,12 +163,22 @@ func PrintSpeedtestHeader(method, set string) {
 // У неудачного узла в третьей колонке показывается причина.
 func PrintSpeedNode(n SpeedNode) {
 	defer ui.Note(n.Details())
+	if ui.Width < 70 {
+		ui.Line(ui.Bold(n.Name))
+		if n.Failed {
+			ui.Warn(n.Err)
+			return
+		}
+		ui.KV("Down / up", Speed(n.DownMbps)+" / "+Speed(n.UploadMbps))
+		ui.KV("Latency", Latency(n.LatencyMs))
+		return
+	}
 	if n.Failed {
-		ui.Row(speedWidths, ui.Purple(Truncate(n.Name, 18)), ui.Red("Test failed"), ui.Dim(Truncate(n.Err, 30)), "")
+		ui.Row(speedWidths, ui.Purple(n.Name), ui.Red("Test failed"), ui.Dim(Truncate(n.Err, 30)), "")
 		return
 	}
 	ui.Row(speedWidths,
-		ui.Purple(Truncate(n.Name, 18)),
+		ui.Purple(n.Name),
 		ui.Cyan(Speed(n.UploadMbps)),
 		ui.Cyan(Speed(n.DownMbps)),
 		ui.Cyan(Latency(n.LatencyMs)))
@@ -365,11 +387,12 @@ func PrintBlocking(b *Blocking) {
 		result = ui.Yellow(fmt.Sprintf("%d of %d services reachable", reachable, len(b.Services)))
 	}
 	ui.KVRaw("Result", result)
+	ui.Note("DNS > TCP > TLS > HTTP   - skip  ! issue")
 	w := []int{30, 12}
 	for _, s := range b.Services {
 		ui.Row(w, ui.Purple(s.Name), blockLabel(s.Status))
 		for _, p := range s.Probes {
-			ui.Row(w, "  "+ui.Cyan(p.Host), blockLabel(p.Status), ui.Dim(Truncate(p.Detail, 28)))
+			ui.Row([]int{27, 13, 16}, ui.Cyan("  └ "+p.Host), ui.Dim(probePath(p)), blockLabel(p.Status), ui.Dim(p.Detail))
 		}
 	}
 }
@@ -454,7 +477,7 @@ func PrintNetwork(n *NetDiag) {
 				ip = "*"
 			}
 			ui.Row(w,
-				ui.Dim(fmt.Sprintf("%2d", h.N)),
+				ui.Dim(fmt.Sprintf("├─%2d", h.N)),
 				ui.Cyan(ip),
 				ui.Yellow(Truncate(JoinNonEmpty(" ", h.ASN, h.Org, h.Host), 33)),
 				ui.Dim(Latency(h.RTTMs)))
@@ -620,5 +643,76 @@ func PrintFailures(r *Report) {
 	ui.Header("Notes")
 	for _, f := range r.Failures {
 		ui.Warn(f.Test + ": " + Truncate(f.Reason, ui.Width-12))
+	}
+}
+
+func probePath(p BlockProbe) string {
+	path := ""
+	for _, stage := range []string{"dns", "tcp", "tls", "http"} {
+		if path != "" {
+			path += ">"
+		}
+		if stage == "dns" && p.Direct {
+			path = "-"
+			continue
+		}
+		if stage == p.Stage {
+			return path + "!"
+		}
+		if stage == "tls" && p.HTTP == 0 && p.Stage == "" {
+			break
+		}
+		path += "+"
+	}
+	return strings.TrimSuffix(path, ">")
+}
+
+// Only fixed labels and numeric fields belong in the shareable summary.
+func PrintSummary(r *Report) {
+	ui.Blank()
+	ui.Header("Summary")
+	ui.Line(fmt.Sprintf(" %d started · %d failed · %d skipped", len(r.Tests), len(r.Failures), len(r.Skipped)))
+	if c := r.CPU; c != nil {
+		ui.KV("CPU 1 / all", fmt.Sprintf("%.0f / %.0f pts", c.Score.Single, c.Score.Multi))
+	}
+	if m := r.Memory; m != nil {
+		peak := max(m.WriteGBs, m.ReadGBs, m.CopyGBs)
+		for i, v := range []float64{m.ReadGBs, m.WriteGBs, m.CopyGBs} {
+			ui.Line(fmt.Sprintf(" RAM %-5s ", []string{"read", "write", "copy"}[i]) + ui.Bar(v, peak) + fmt.Sprintf(" %.2f GiB/s", v))
+		}
+	}
+	if d := r.Disk; d != nil && len(d.Runs) > 0 {
+		ui.KV("Disk write median", MBs(d.Median))
+	}
+	if s := r.Speedtest; s != nil {
+		var peak float64
+		var total int64
+		for _, n := range s.Nodes {
+			if !n.Failed {
+				peak = max(peak, n.DownMbps, n.UploadMbps)
+			}
+			total += n.UploadBytes + n.DownBytes
+		}
+		for i, n := range s.Nodes {
+			if n.Failed {
+				ui.Line(fmt.Sprintf(" %2d failed", i+1))
+				continue
+			}
+			ui.Line(fmt.Sprintf(" %2d down ", i+1) + ui.Bar(n.DownMbps, peak) + " " + Speed(n.DownMbps))
+			ui.Line("    up   " + ui.Bar(n.UploadMbps, peak) + " " + Speed(n.UploadMbps))
+		}
+		ui.KV("Speed test payload", HumanBytes(uint64(total)))
+	}
+	if n := r.Network; n != nil && len(n.Latency) > 0 {
+		count := 0
+		for _, l := range n.Latency {
+			if l.Err == "" && l.LossPc < 100 {
+				count++
+			}
+		}
+		ui.KV("Hosts responding", fmt.Sprintf("%d / %d", count, len(n.Latency)))
+	}
+	if b := r.Blacklist; b != nil && b.Checked > 0 {
+		ui.KV("DNSBL listings", fmt.Sprintf("%d / %d", b.ListedCount, b.Checked))
 	}
 }

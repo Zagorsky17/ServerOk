@@ -55,32 +55,16 @@ func Menu(items []MenuItem, in io.Reader) ([]string, bool) {
 	Blank()
 	Header("Select tests to run")
 
-	// Пункты печатаются в две колонки: первая половина слева, вторая справа.
-	// Номера выравниваются по правому краю: с десятым пунктом однозначные и
-	// двузначные номера иначе разъезжаются, и заголовки в колонке пляшут.
-	half := (len(items) + 1) / 2
-	numWidth := len(itoa(len(items)))
-	// Отступ считается по самому номеру, до раскраски: в цветной строке есть
-	// ANSI-коды, и ширину по ней fmt посчитал бы неверно.
-	cell := func(label, title string) string {
-		return " " + strings.Repeat(" ", numWidth-len(label)) + Green(label) + ") " + title
-	}
-	for i := 0; i < half; i++ {
-		left := cell(itoa(i+1), items[i].Title)
-		right := ""
-		if j := i + half; j < len(items) {
-			right = cell(itoa(j+1), items[j].Title)
+	for i, it := range items {
+		if i == 0 {
+			Line(Bold(" Hardware"))
 		}
-		// Ширина считается по видимым символам: в left есть ANSI-коды.
-		pad := 36 - visibleLen(left)
-		if pad < 1 {
-			pad = 1
+		if it.ID == "speedtest" {
+			Line(Bold(" Network and services"))
 		}
-		Line(left + strings.Repeat(" ", pad) + right)
+		Line(Green(fmt.Sprintf(" %2d) ", i+1)) + it.Title)
 	}
-	// Последняя строка выравнивается по тем же колонкам, что и пункты выше.
-	quitLeft := cell("a", "Run all tests")
-	Line(quitLeft + strings.Repeat(" ", 36-visibleLen(quitLeft)) + cell("0", "Quit"))
+	Line(Green("  a) ") + "Run all tests     " + Green("0) ") + "Quit")
 	Divider()
 
 	// Читатель создаётся один раз: bufio буферизует ввод, и новый читатель на
@@ -217,7 +201,7 @@ func Choose(title string, items []Choice, def int, in io.Reader) (int, bool) {
 			line += Dim(" (default)")
 		}
 		if it.Note != "" {
-			pad := 44 - visibleLen(line)
+			pad := min(44, Width/2) - visibleLen(line)
 			if pad < 1 {
 				pad = 1
 			}

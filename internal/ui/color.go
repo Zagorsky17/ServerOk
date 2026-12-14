@@ -18,11 +18,20 @@ import (
 	"unicode"
 
 	"golang.org/x/term"
+	"golang.org/x/text/width"
 )
 
-// Width — полная ширина рамки отчёта. 70 колонок выбраны, чтобы вывод выглядел
-// как у классического bench.sh и влезал в стандартный терминал 80x24.
-const Width = 70
+var Width = 70
+var ascii bool
+
+func SetASCII(on bool) { ascii = on }
+func refreshWidth() {
+	if stdoutTTY {
+		if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w >= 12 {
+			Width = min(120, w)
+		}
+	}
+}
 
 // keyWidth — ширина колонки ключа в строке «Ключ                : значение».
 // Именно из неё берётся выравнивание всей шапки отчёта.
@@ -42,6 +51,7 @@ var (
 // терминал и не выставлены NO_COLOR / TERM=dumb.
 func AutoDetectColor() {
 	stdoutTTY = term.IsTerminal(int(os.Stdout.Fd()))
+	refreshWidth()
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		colorEnabled = false
 		return
@@ -116,7 +126,69 @@ func Strip(s string) string {
 
 // visibleLen — число видимых символов (рун) без учёта ANSI-кодов.
 // Именно им выравнивает колонки Row в box.go.
-func visibleLen(s string) int { return len([]rune(Strip(s))) }
+func cellSize(r rune) int {
+	if r < 128 {
+		return 1
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	k := width.LookupRune(r).Kind()
+	if k == width.EastAsianWide || k == width.EastAsianFullwidth {
+		return 2
+	}
+	return 1
+}
+
+func visibleLen(s string) int {
+	n := 0
+	for _, r := range Strip(s) {
+		n += cellSize(r)
+	}
+	return n
+}
+
+func symbols(s string) string {
+	if !ascii {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 128 {
+			return r
+		}
+		switch r {
+		case '✓':
+			return '+'
+		case '✗':
+			return 'x'
+		case '│':
+			return '|'
+		case '├', '└':
+			return '+'
+		case '→':
+			return '>'
+		case '—', '─', '−', '–':
+			return '-'
+		case '·', '…':
+			return '.'
+		case '█':
+			return '#'
+		case '░':
+			return '-'
+		}
+		return '?'
+	}, s)
+}
+
+func prefix(s string, limit int) string {
+	for i, r := range s {
+		limit -= cellSize(r)
+		if limit < 0 {
+			return s[:i]
+		}
+	}
+	return s
+}
 
 // Clean neutralizes external terminal controls before we add our own styling.
 func Clean(s string) string {
