@@ -24,14 +24,15 @@ import (
 // transferFunc выполняет одну передачу и возвращает число прошедших байт,
 // попутно прибавляя их к moved по мере движения: замер за фиксированное время
 // должен видеть прогресс, а не только итог.
-type transferFunc func(ctx context.Context, moved *atomic.Int64) (int64, error)
+type transferFunc func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error)
 
 // window — параметры замера одного направления.
 type window struct {
 	streams int           // сколько передач идёт параллельно
 	length  time.Duration // длительность окна
 	warmup  time.Duration // сколько отбрасывается на разгон TCP
-	budget  int64         // потолок трафика: достигнув его, замер прекращается
+	used    *int64
+	budget  int64 // потолок трафика: достигнув его, замер прекращается
 }
 
 // measureWindow гоняет w.streams параллельных передач в течение w.length и
@@ -44,6 +45,12 @@ type window struct {
 func measureWindow(ctx context.Context, w window, transfer transferFunc) (float64, error) {
 	// Окну даётся небольшой запас: соединения обрываются по этому контексту,
 	// и он же не даёт зависшему потоку задержать весь тест.
+	if w.used != nil {
+		w.budget -= *w.used
+	}
+	if w.budget <= 0 {
+		return 0, errors.New("traffic limit reached")
+	}
 	ctx, cancel := context.WithTimeout(ctx, w.length+10*time.Second)
 	defer cancel()
 	deadline := time.Now().Add(w.length)
@@ -64,16 +71,25 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 	})
 	defer timer.Stop()
 
+	if w.used != nil {
+		defer func() { *w.used += moved.Load() }()
+	}
 	perStream := w.budget / int64(w.streams)
 	start := time.Now()
 	for i := 0; i < w.streams; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var sent int64
-			for time.Now().Before(deadline) && sent < perStream && ctx.Err() == nil {
-				n, err := transfer(ctx, &moved)
-				sent += n
+			remaining := perStream
+			if int64(i) < w.budget%int64(w.streams) {
+				remaining++
+			}
+			for time.Now().Before(deadline) && remaining > 0 && ctx.Err() == nil {
+				n, err := transfer(ctx, &moved, remaining)
+				if err == nil && (n <= 0 || n > remaining) {
+					err = errors.New("invalid transfer size")
+				}
+				remaining -= n
 				if err != nil {
 					// Обрыв по концу окна — это норма, а не сбой.
 					if ctx.Err() == nil && time.Now().Before(deadline) {

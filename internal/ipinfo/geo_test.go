@@ -110,3 +110,14 @@ func TestGeoFamily(t *testing.T) {
 		t.Error("expected conflict")
 	}
 }
+func TestCancellationDoesNotPoisonCache(t *testing.T) {
+	serveJSON(t, `{"ip":"198.51.100.9"}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := LookupGeo(ctx, netutil.IPv4); err == nil {
+		t.Fatal("cancel")
+	}
+	if _, err := LookupGeo(t.Context(), netutil.IPv4); err != nil {
+		t.Fatal(err)
+	}
+}

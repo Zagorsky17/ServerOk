@@ -14,6 +14,7 @@
 package report
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
@@ -43,6 +44,8 @@ type Report struct {
 	Network   *NetDiag    `json:"network,omitempty"`
 	Domain    *DomainInfo `json:"domain,omitempty"`
 
+	TimedOut bool      `json:"timed_out,omitempty"`
+	Skipped  []Failure `json:"skipped,omitempty"`
 	Failures []Failure `json:"failures,omitempty"`
 }
 
@@ -167,14 +170,16 @@ type Speedtest struct {
 // SpeedNode — результат по одному узлу. Failed=true означает, что ни один
 // из живых серверов города не отдал корректных цифр; причина — в Err.
 type SpeedNode struct {
-	Name       string  `json:"name"`
-	Sponsor    string  `json:"sponsor,omitempty"`
-	ID         string  `json:"id,omitempty"`
-	UploadMbps float64 `json:"upload_mbps"`
-	DownMbps   float64 `json:"download_mbps"`
-	LatencyMs  float64 `json:"latency_ms"`
-	Failed     bool    `json:"failed"`
-	Err        string  `json:"error,omitempty"`
+	UploadBytes int64   `json:"upload_bytes"`
+	DownBytes   int64   `json:"download_bytes"`
+	Name        string  `json:"name"`
+	Sponsor     string  `json:"sponsor,omitempty"`
+	ID          string  `json:"id,omitempty"`
+	UploadMbps  float64 `json:"upload_mbps"`
+	DownMbps    float64 `json:"download_mbps"`
+	LatencyMs   float64 `json:"latency_ms"`
+	Failed      bool    `json:"failed"`
+	Err         string  `json:"error,omitempty"`
 }
 
 // IPInfo — блок «чей это адрес»: геолокация по обеим версиям IP плюс
@@ -434,3 +439,5 @@ type DomainDNS struct {
 	CNAME   string   `json:"cname,omitempty"`
 	Err     string   `json:"error,omitempty"`
 }
+
+var ErrSkipped = errors.New("skipped")

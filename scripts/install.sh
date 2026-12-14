@@ -165,7 +165,7 @@ if [ -t 0 ]; then
 elif (exec 3</dev/tty) 2>/dev/null; then
 	"$TMPDIR_ST/$BINARY" "$@" < /dev/tty || status=$?
 else
-	# No terminal at all (cron, CI): run everything non-interactively.
-	"$TMPDIR_ST/$BINARY" -all "$@" || status=$?
+	# Keep the same explicit selection policy as the binary.
+	"$TMPDIR_ST/$BINARY" "$@" || status=$?
 fi
 exit "$status"

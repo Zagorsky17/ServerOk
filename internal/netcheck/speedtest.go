@@ -149,23 +149,30 @@ const nodeTimeout = 90 * time.Second
 // появляются на экране по мере измерения, а не спустя минуты молчания.
 // Если время вышло, возвращается уже измеренное: частичная таблица полезнее
 // пустой.
-func Speedtest(ctx context.Context, method, set string, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
+func Speedtest(ctx context.Context, method, set string, limitBytes int64, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
 	switch NormalizeMethod(method) {
 	case MethodOokla:
-		return ooklaSpeedtest(ctx, set, onResult, status)
+		return ooklaSpeedtest(ctx, set, limitBytes, onResult, status)
 	case MethodCloudflare:
-		return cloudflareSpeedtest(ctx, onResult, status)
+		return cloudflareSpeedtest(ctx, limitBytes, onResult, status)
 	}
 	return nil, fmt.Errorf("unknown speedtest method %q (want one of %s)", method, strings.Join(Methods(), ", "))
 }
 
 // ooklaSpeedtest — замер по набору городов через инфраструктуру speedtest.net.
-func ooklaSpeedtest(ctx context.Context, set string, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
+func ooklaSpeedtest(ctx context.Context, set string, limitBytes int64, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
 	nodes, err := resolveSet(set)
 	if err != nil {
 		return nil, err
 	}
 
+	perNode := int64(ooklaMaxUpload + ooklaMaxDownload)
+	if limitBytes > 0 {
+		perNode = min(perNode, limitBytes/int64(len(nodes)))
+	}
+	if perNode < 3<<20 {
+		return nil, errors.New("traffic limit requires at least 3 MiB per node")
+	}
 	status("speedtest: locating the nearest server")
 	base := speedtest.New()
 	// Сведения о пользователе нужны только для расстояния. speedtest.net
@@ -180,7 +187,7 @@ func ooklaSpeedtest(ctx context.Context, set string, onResult func(report.SpeedN
 			return out, nil
 		}
 		status("speedtest: %s", n.Label)
-		out.Nodes = append(out.Nodes, measureNode(ctx, base, n, status))
+		out.Nodes = append(out.Nodes, measureNode(ctx, base, n, perNode, status))
 		if onResult != nil {
 			onResult(out.Nodes[len(out.Nodes)-1])
 		}
@@ -193,7 +200,7 @@ func ooklaSpeedtest(ctx context.Context, set string, onResult func(report.SpeedN
 
 // measureNode измеряет одну точку: задержка, отдача, приём — в этом порядке.
 // Задержка первой: она дешёвая и сразу отсеивает нерабочий сервер.
-func measureNode(ctx context.Context, base *speedtest.Speedtest, n node, status func(string, ...any)) report.SpeedNode {
+func measureNode(ctx context.Context, base *speedtest.Speedtest, n node, budget int64, status func(string, ...any)) report.SpeedNode {
 	row := report.SpeedNode{Name: n.Label}
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
@@ -222,11 +229,12 @@ func measureNode(ctx context.Context, base *speedtest.Speedtest, n node, status 
 		}
 		res.LatencyMs = float64(srv.Latency.Microseconds()) / 1000
 
-		up, down, err := ooklaMeasure(ctx, srv, status, n.Label)
+		up, down, err := ooklaMeasure(ctx, srv, status, n.Label, budget, &row)
 		if err != nil {
 			lastErr = err
 			continue
 		}
+		res.UploadBytes, res.DownBytes = row.UploadBytes, row.DownBytes
 		res.UploadMbps, res.DownMbps = up, down
 
 		// Сервер ответил, но не передал ничего — это поломка, а не медленный

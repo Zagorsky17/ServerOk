@@ -85,7 +85,7 @@ func TestOoklaTransferRejectsErrorPage(t *testing.T) {
 	defer client.CloseIdleConnections()
 
 	var moved atomic.Int64
-	n, err := ooklaTransfer(context.Background(), client, srv.URL+"/"+ooklaDownFile, 0, &moved)
+	n, err := ooklaTransfer(context.Background(), client, srv.URL+"/"+ooklaDownFile, 0, &moved, 1<<20)
 	if err == nil {
 		t.Fatalf("HTTP 404 must be an error, got %d bytes", n)
 	}
@@ -109,7 +109,7 @@ func TestOoklaTransferCacheBusting(t *testing.T) {
 
 	var moved atomic.Int64
 	for i := 0; i < 2; i++ {
-		if _, err := ooklaTransfer(context.Background(), client, srv.URL+"/"+ooklaDownFile, 0, &moved); err != nil {
+		if _, err := ooklaTransfer(context.Background(), client, srv.URL+"/"+ooklaDownFile, 0, &moved, 1<<20); err != nil {
 			t.Fatalf("ooklaTransfer: %v", err)
 		}
 	}
@@ -125,7 +125,7 @@ func TestMeasureWindowReportsFailure(t *testing.T) {
 	want := errors.New("connection refused")
 	_, err := measureWindow(context.Background(),
 		window{streams: 2, length: time.Second, warmup: 100 * time.Millisecond, budget: 1 << 20},
-		func(context.Context, *atomic.Int64) (int64, error) { return 0, want })
+		func(context.Context, *atomic.Int64, int64) (int64, error) { return 0, want })
 	if !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
@@ -134,12 +134,13 @@ func TestMeasureWindowReportsFailure(t *testing.T) {
 // TestMeasureWindowStopsAtBudget: потолок трафика существует ради чужих
 // серверов, и превышать его нельзя даже на быстром канале.
 func TestMeasureWindowStopsAtBudget(t *testing.T) {
-	const budget = 8 << 20
+	const budget = 8<<20 + 11
 	var moved atomic.Int64
 	mbps, err := measureWindow(context.Background(),
 		window{streams: 4, length: 30 * time.Second, warmup: time.Millisecond, budget: budget},
-		func(_ context.Context, m *atomic.Int64) (int64, error) {
-			const chunk = 1 << 20
+		func(_ context.Context, m *atomic.Int64, remaining int64) (int64, error) {
+			chunk := min(1<<20, remaining)
+			moved.Add(chunk)
 			m.Add(chunk)
 			time.Sleep(time.Millisecond)
 			return chunk, nil
@@ -150,7 +151,21 @@ func TestMeasureWindowStopsAtBudget(t *testing.T) {
 	if mbps <= 0 {
 		t.Errorf("rate = %v, want a positive number", mbps)
 	}
-	if got := moved.Load(); got > budget {
+	if got := moved.Load(); got != budget {
 		t.Errorf("transferred %d bytes, over the %d-byte budget", got, budget)
+	}
+}
+
+func TestCFBudget(t *testing.T) {
+	for _, c := range []struct{ limit, chunk int64 }{{cfMaxDownload, cfDownChunk}, {cfMaxUpload, cfUpChunk}} {
+		used := int64(123)
+		_, err := measureWindow(t.Context(), window{streams: cfStreams, length: time.Second, warmup: time.Second, budget: c.limit, used: &used}, func(ctx context.Context, m *atomic.Int64, left int64) (int64, error) {
+			n := min(c.chunk, left)
+			m.Add(n)
+			return n, nil
+		})
+		if err != nil || used != c.limit {
+			t.Fatal(used, err)
+		}
 	}
 }

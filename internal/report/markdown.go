@@ -240,6 +240,13 @@ func Markdown(r *Report) string {
 		}
 	}
 
+	if len(r.Skipped) > 0 {
+		b.WriteString("## Skipped\n\n")
+		for _, f := range r.Skipped {
+			mdf(&b, "- **%s**: %s\n", f.Test, f.Reason)
+		}
+		b.WriteString("\n")
+	}
 	if len(r.Failures) > 0 {
 		b.WriteString("## Notes\n\n")
 		for _, f := range r.Failures {

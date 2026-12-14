@@ -27,16 +27,17 @@ import (
 // Options — настройки, заданные пользователем через флаги; передаются каждому
 // тесту как есть.
 type Options struct {
-	DiskSize    uint64        // размер файла для теста диска
-	DiskPath    string        // каталог для теста диска (пусто — текущий)
-	SpeedMethod string        // способ замера скорости: ookla | cloudflare
-	Nodes       string        // набор узлов speedtest: fast | default | full | us | eu | asia | список ID
-	Timeout     time.Duration // лимит на ОДИН тест (флаг -test-timeout)
-	Quiet       bool          // не печатать ничего в stdout (режим -quiet для JSON/cron)
-	SkipIPv6    bool          // не трогать IPv6 (флаг -no-ipv6)
-	CPUSecs     float64       // секунд на одну нагрузку CPU в каждом режиме
-	TraceHops   int           // максимум хопов traceroute
-	Domain      string        // домен для теста whois (флаг -domain или вопрос в меню)
+	TrafficLimit int64
+	DiskSize     uint64        // размер файла для теста диска
+	DiskPath     string        // каталог для теста диска (пусто — текущий)
+	SpeedMethod  string        // способ замера скорости: ookla | cloudflare
+	Nodes        string        // набор узлов speedtest: fast | default | full | us | eu | asia | список ID
+	Timeout      time.Duration // лимит на ОДИН тест (флаг -test-timeout)
+	Quiet        bool          // не печатать ничего в stdout (режим -quiet для JSON/cron)
+	SkipIPv6     bool          // не трогать IPv6 (флаг -no-ipv6)
+	CPUSecs      float64       // секунд на одну нагрузку CPU в каждом режиме
+	TraceHops    int           // максимум хопов traceroute
+	Domain       string        // домен для теста whois (флаг -domain или вопрос в меню)
 }
 
 // Context — то, что получает реализация теста. Встраивает context.Context,
@@ -158,7 +159,10 @@ func humanError(err error, parent context.Context) string {
 		}
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "timed out (raise -test-timeout to allow more time)"
+		if parent.Err() == context.DeadlineExceeded {
+			return "overall timeout"
+		}
+		return "test timeout"
 	}
 	return err.Error()
 }
@@ -174,7 +178,8 @@ func Run(ctx context.Context, tests []Test, rep *report.Report, opts Options) {
 	for _, t := range tests {
 		// Ctrl+C между тестами: отмечаем прерывание и отдаём частичный отчёт.
 		if ctx.Err() != nil {
-			rep.AddFailure(t.Title, "interrupted")
+			rep.TimedOut = rep.TimedOut || ctx.Err() == context.DeadlineExceeded
+			rep.AddFailure(t.Title, humanError(ctx.Err(), ctx))
 			return
 		}
 		rep.Tests = append(rep.Tests, t.ID)
@@ -188,16 +193,29 @@ func Run(ctx context.Context, tests []Test, rep *report.Report, opts Options) {
 
 		tctx, cancel := c.withTimeout(ctx, opts)
 		err := t.Run(tctx)
+		if cause := tctx.Err(); cause != nil {
+			err = cause
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			rep.TimedOut = true
+		}
 		cancel() // освобождаем таймер сразу, а не в конце всей функции
 		c.ClearStatus()
 
+		if errors.Is(err, report.ErrSkipped) {
+			rep.Skipped = append(rep.Skipped, report.Failure{Test: t.Title, Reason: err.Error()})
+			if !opts.Quiet {
+				ui.Note(err.Error())
+			}
+			continue
+		}
 		if err != nil {
 			// Ошибка одного теста не останавливает остальные: отчёт остаётся
 			// полезным, а причина попадает и в секцию Notes, и в JSON.
 			reason := humanError(err, ctx)
 			rep.AddFailure(t.Title, reason)
-			if !opts.Quiet {
-				ui.Warn(reason)
+			if ctx.Err() != nil {
+				return
 			}
 			continue
 		}

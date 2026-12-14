@@ -98,12 +98,11 @@ func buildRegistry() *runner.Registry {
 					}
 					report.PrintSpeedNode(n)
 				}
-				res, err := netcheck.Speedtest(c, c.Opts.SpeedMethod, c.Opts.Nodes, onResult, c.Status)
-				if res != nil && len(res.Nodes) > 0 {
+				res, err := netcheck.Speedtest(c, c.Opts.SpeedMethod, c.Opts.Nodes, c.Opts.TrafficLimit, onResult, c.Status)
+				if res != nil {
 					// Сохраняем уже измеренные строки, даже если прогон
 					// оборвался по лимиту времени теста.
 					c.Rep.Speedtest = res
-					return nil
 				}
 				return err
 			},

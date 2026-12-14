@@ -11,7 +11,7 @@
 // Порядок работы:
 //  1. разбираем флаги, настраиваем цвет и подавляем лишние логи;
 //  2. строим реестр тестов;
-//  3. если тесты заданы флагом (-test, -all) или терминала нет — один прогон
+//  3. если тесты заданы флагом (-test, -all) — один прогон
 //     и выход;
 //  4. иначе крутим меню: прогон, снова меню, и так пока пользователь не
 //     выберет 0 или не нажмёт Ctrl+C;
@@ -22,8 +22,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/Zagorsky17/ServerOk/internal/ipinfo"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -63,6 +65,7 @@ func main() {
 		testList  = flag.String("test", "", "comma-separated tests to run (see -list)")
 		nodes     = flag.String("nodes", "default", "speedtest node sets: fast, default, full, us, eu, asia (combinable: -nodes eu,asia) or server IDs")
 		speedWith = flag.String("speed-method", "ookla", "how to measure speed: ookla (speedtest.net servers) or cloudflare (nearest edge)")
+		traffic   = flag.String("traffic-limit", "", "maximum speed test payload per run (e.g. 512M)")
 		diskSize  = flag.String("disk-size", "1G", "disk test size, e.g. 512M or 2G")
 		diskPath  = flag.String("disk-path", "", "directory for the disk test (default: working directory)")
 		domain    = flag.String("domain", "", "domain for the whois test, e.g. example.com (asked in the menu otherwise)")
@@ -106,6 +109,9 @@ func main() {
 		return
 	}
 
+	if flag.NArg() != 0 || *traceHops < 1 || *traceHops > 255 || *timeout < 0 || *testTmo < 0 || math.IsNaN(*cpuTime) || *cpuTime < 0.01 || *cpuTime > 3600 {
+		fail(fmt.Errorf("expected flags only, 1..255 hops, nonnegative timeouts and 0.01..3600 CPU seconds"))
+	}
 	if err := checkOutputs(*jsonOut, *mdOut); err != nil {
 		fail(err)
 	}
@@ -133,18 +139,26 @@ func main() {
 		lookupDomain = name
 	}
 
+	var limit uint64
+	if *traffic != "" {
+		limit, err = parseSize(*traffic)
+		if err != nil || limit < 3<<20 {
+			fail(fmt.Errorf("traffic limit must be at least 3M"))
+		}
+	}
 	cfg := runConfig{
 		opts: runner.Options{
-			DiskSize:    size,
-			DiskPath:    *diskPath,
-			SpeedMethod: method,
-			Nodes:       *nodes,
-			Timeout:     *testTmo,
-			Quiet:       *quiet,
-			SkipIPv6:    *noIPv6,
-			CPUSecs:     *cpuTime,
-			TraceHops:   *traceHops,
-			Domain:      lookupDomain,
+			TrafficLimit: int64(limit),
+			DiskSize:     size,
+			DiskPath:     *diskPath,
+			SpeedMethod:  method,
+			Nodes:        *nodes,
+			Timeout:      *testTmo,
+			Quiet:        *quiet,
+			SkipIPv6:     *noIPv6,
+			CPUSecs:      *cpuTime,
+			TraceHops:    *traceHops,
+			Domain:       lookupDomain,
 		},
 		timeout:  *timeout,
 		jsonPath: *jsonOut,
@@ -154,18 +168,31 @@ func main() {
 
 	// flag.Visit обходит только те флаги, что пользователь действительно
 	// написал в командной строке, — значения по умолчанию сюда не попадают.
-	speedFlagsSet := false
+	speedFlagsSet, testSet := false, false
 	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test" {
+			testSet = true
+		}
 		if f.Name == "nodes" || f.Name == "speed-method" {
 			speedFlagsSet = true
 		}
 	})
 
-	// Меню показывается, только когда набор тестов не задан флагами и есть
-	// терминал. Всё остальное (-test, -all, запуск из cron или curl | bash) —
-	// один прогон без вопросов.
-	in, interactive := ui.Input()
-	if *testList != "" || *all || !interactive {
+	if testSet && len(splitList(*testList)) == 0 {
+		fail(fmt.Errorf("empty -test selection"))
+	}
+	var in *os.File
+	if !testSet && !*all {
+		if *quiet {
+			fail(fmt.Errorf("-quiet requires -all or -test"))
+		}
+		var interactive bool
+		in, interactive = ui.Input()
+		if !interactive {
+			fail(fmt.Errorf("no terminal: select -test or -all, or use ssh -t for the menu"))
+		}
+	}
+	if testSet || *all {
 		sel := selectByFlags(registry, *testList)
 		// «Прогнать всё» без -domain: спрашивать домен негде (терминала может
 		// не быть вовсе), а тест без домена только добавил бы в отчёт строку
@@ -174,8 +201,10 @@ func main() {
 		if *testList == "" && lookupDomain == "" {
 			sel = without(sel, "whois")
 		}
-		runTests(sel, cfg)
-		return
+		if len(sel) == 0 || (includes(sel, "whois") && lookupDomain == "") {
+			fail(fmt.Errorf("select tests and supply -domain for whois"))
+		}
+		os.Exit(runTests(sel, cfg))
 	}
 
 	items := make([]ui.MenuItem, 0, len(registry.All()))
@@ -217,9 +246,8 @@ func main() {
 		if len(sel) == 0 {
 			continue
 		}
-		if !runTests(sel, run) {
-			// Прогон прервали сигналом: это и есть запрошенный выход.
-			return
+		if code := runTests(sel, run); code == 130 {
+			os.Exit(code)
 		}
 	}
 }
@@ -289,7 +317,7 @@ func includes(sel []runner.Test, id string) bool {
 }
 
 // selectByFlags выбирает тесты, когда меню не показывается: явный -test имеет
-// приоритет, иначе (-all или отсутствие терминала) выполняются все тесты.
+// приоритет, иначе (-all) выполняются все тесты.
 func selectByFlags(reg *runner.Registry, testList string) []runner.Test {
 	if testList == "" {
 		return reg.All()
@@ -304,12 +332,12 @@ func selectByFlags(reg *runner.Registry, testList string) []runner.Test {
 // runTests выполняет один прогон: печатает шапку, заполняет отчёт, показывает
 // итог и сохраняет файлы, если их запросили флагами.
 //
-// Возвращает false, если прогон прервали сигналом. В режиме меню это значит
-// «выходим из программы», а не «возвращаемся к выбору тестов».
+// Возвращает код завершения для неинтерактивного запуска.
 //
 // Обработчик сигналов ставится только на время прогона: пока программа ждёт
 // ввод в меню, Ctrl+C должен завершать процесс штатным образом.
-func runTests(sel []runner.Test, c runConfig) bool {
+func runTests(sel []runner.Test, c runConfig) int {
+	ipinfo.ResetCache()
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// После первого сигнала возвращаем обработчик по умолчанию: второй Ctrl+C
@@ -344,8 +372,16 @@ func runTests(sel []runner.Test, c runConfig) bool {
 			ui.Warn("run interrupted — the report above is partial")
 		}
 	}
-	saveOutputs(rep, c.jsonPath, c.mdPath, c.quiet)
-	return sigCtx.Err() == nil
+	saved := saveOutputs(rep, c.jsonPath, c.mdPath, c.quiet)
+	switch {
+	case sigCtx.Err() != nil:
+		return 130
+	case ctx.Err() != nil || rep.TimedOut:
+		return 124
+	case !saved || len(rep.Failures) > 0:
+		return 1
+	}
+	return 0
 }
 
 // saveOutputs сохраняет отчёт в форматы, запрошенные флагами -json и -md.
@@ -354,7 +390,8 @@ func runTests(sel []runner.Test, c runConfig) bool {
 // В режиме -quiet в stdout не уходит ничего: этот режим существует ради
 // машинного использования (cron, мониторинг), и любая лишняя строка ломала бы
 // разбор. Ошибки записи при этом всё равно сообщаются — в stderr.
-func saveOutputs(rep *report.Report, jsonPath, mdPath string, quiet bool) {
+func saveOutputs(rep *report.Report, jsonPath, mdPath string, quiet bool) bool {
+	ok := true
 	// Общая обёртка для обоих форматов: пишем файл и сообщаем о результате.
 	write := func(kind, path string, save func(*report.Report, string) error) {
 		if path == "" {
@@ -362,7 +399,8 @@ func saveOutputs(rep *report.Report, jsonPath, mdPath string, quiet bool) {
 		}
 		if err := save(rep, path); err != nil {
 			// Об ошибке сообщаем всегда, даже в quiet, — но в stderr.
-			fmt.Fprintf(os.Stderr, "serverok: cannot write %s: %v\n", kind, err)
+			ok = false
+			fmt.Fprintf(os.Stderr, "serverok: cannot write %s: %s\n", kind, ui.Clean(err.Error()))
 			return
 		}
 		if !quiet {
@@ -371,6 +409,7 @@ func saveOutputs(rep *report.Report, jsonPath, mdPath string, quiet bool) {
 	}
 	write("JSON", jsonPath, report.WriteJSON)
 	write("Markdown", mdPath, report.WriteMarkdown)
+	return ok
 }
 
 // splitList разбирает список, разделённый запятыми или пробелами.
@@ -389,7 +428,7 @@ func splitList(s string) []string {
 func parseSize(s string) (uint64, error) {
 	s = strings.TrimSpace(strings.ToUpper(s))
 	if s == "" {
-		return 0, nil
+		return 0, fmt.Errorf("empty size")
 	}
 	mult := uint64(1)
 	for _, u := range []struct {
@@ -405,7 +444,11 @@ func parseSize(s string) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid size %q", s)
 	}
-	return uint64(v * float64(mult)), nil
+	n := v * float64(mult)
+	if math.IsNaN(n) || n < 1 || n > 1<<50 {
+		return 0, fmt.Errorf("size must be between 1 byte and 1 PiB")
+	}
+	return uint64(n), nil
 }
 
 // printUsage печатает справку: примеры запуска и список флагов.
@@ -417,7 +460,7 @@ Usage:
 
   With no flags and a terminal attached it shows the test menu and keeps
   returning to it after every run; it exits when you pick 0 or press Ctrl+C.
-  Without a terminal (curl | bash, cron) it runs every test once.
+  Without a terminal, choose -test or -all explicitly.
 
   Picking the speedtest from the menu asks how and where to measure —
   worldwide, one region (Europe / North America / Asia), or Cloudflare's
