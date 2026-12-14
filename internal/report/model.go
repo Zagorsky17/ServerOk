@@ -23,6 +23,7 @@ import (
 // соответствующий тест не запускался: так в JSON не попадают пустые секции
 // (все поля помечены omitempty).
 type Report struct {
+	Profile string `json:"profile,omitempty"`
 	// mu защищает Failures: подтесты, работающие параллельно (RDAP внутри
 	// теста IP, проверки сервисов), могут добавлять записи одновременно.
 	mu sync.Mutex

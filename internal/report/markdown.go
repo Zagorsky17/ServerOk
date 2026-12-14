@@ -24,6 +24,9 @@ func Markdown(r *Report) string {
 	mdf(&b, "# ServerOk report\n\n")
 	mdf(&b, "*Generated %s with ServerOk %s*\n\n", r.Generated.Format("2006-01-02 15:04:05 MST"), r.Version)
 
+	if r.Profile != "" {
+		mdf(&b, "Profile %s\n\n", r.Profile)
+	}
 	if s := r.System; s != nil {
 		b.WriteString("## System\n\n| Field | Value |\n|---|---|\n")
 		// Поля, которых нет на этой платформе (кэш CPU на macOS, congestion

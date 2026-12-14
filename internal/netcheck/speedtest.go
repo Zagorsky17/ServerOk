@@ -119,6 +119,7 @@ var (
 // nodeSets — наборы, доступные по имени во флаге -nodes. Синонимы нужны для
 // удобства: «europe» и «eu» — одно и то же, промахнуться нельзя.
 var nodeSets = map[string][]node{
+	"nearest":       fastSet[:1],
 	"fast":          fastSet,
 	"default":       defaultSet,
 	"full":          fullSet,
@@ -134,7 +135,7 @@ var nodeSets = map[string][]node{
 // SetNames возвращает канонические имена наборов в порядке «от быстрого к
 // подробному» — для справки по флагам и для меню выбора региона.
 func SetNames() []string {
-	return []string{"fast", "default", "full", "us", "eu", "asia"}
+	return []string{"nearest", "fast", "default", "full", "us", "eu", "asia"}
 }
 
 // nodeTimeout — потолок времени на одну точку, включая перебор запасных
@@ -547,4 +548,18 @@ func speedClient(ctx context.Context, keyword string) *speedtest.Speedtest {
 		}
 	}
 	return speedtest.New(speedtest.WithUserConfig(cfg))
+}
+
+func ValidateTraffic(method, set string, limit int64) error {
+	if limit == 0 || method == MethodCloudflare {
+		return nil
+	}
+	nodes, err := resolveSet(set)
+	if err != nil {
+		return err
+	}
+	if limit/int64(len(nodes)) < 3<<20 {
+		return fmt.Errorf("%d nodes need at least %d MiB of payload", len(nodes), 3*len(nodes))
+	}
+	return nil
 }

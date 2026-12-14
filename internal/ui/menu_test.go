@@ -160,3 +160,15 @@ func TestKVList(t *testing.T) {
 		t.Errorf("an empty list must print nothing, got %q", buf.String())
 	}
 }
+
+func TestProfileMenu(t *testing.T) {
+	old := Out
+	defer func() { Out = old }()
+	Out = io.Discard
+	for _, profile := range []string{"quick", "standard", "full"} {
+		got, ok := Menu(testItems(), strings.NewReader(profile+"\n"))
+		if !ok || len(got) != 1 || got[0] != profile {
+			t.Fatal(profile, got)
+		}
+	}
+}

@@ -38,10 +38,13 @@ const (
 // Порядок важен: сначала три замера пропускной способности на одном большом
 // буфере, затем буферы освобождаются, и только потом выделяется массив для
 // замера задержки. Так пиковое потребление памяти остаётся ограниченным.
-func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench, error) {
+func Memory(ctx context.Context, quick bool, status func(string, ...any)) (*report.MemBench, error) {
 	available := availableRAM(ctx)
 
 	size := bufferSize(available)
+	if quick {
+		size = min(size, 64<<20)
+	}
 	if size == 0 {
 		return nil, fmt.Errorf("%w: insufficient memory or unknown limit", report.ErrSkipped)
 	}
@@ -100,9 +103,12 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 	debug.FreeOSMemory()
 
 	status("memory: random access latency")
-	n := chaseSize(available)
+	n, steps := chaseSize(available), chaseSteps
+	if quick {
+		n, steps = min(n, 4<<20), 4000000
+	}
 	res.ChaseBytes = n * 4
-	res.LatencyNs = pointerChase(ctx, n, chaseSteps)
+	res.LatencyNs = pointerChase(ctx, n, steps)
 	return res, ctx.Err()
 }
 

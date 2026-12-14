@@ -54,6 +54,7 @@ func Menu(items []MenuItem, in io.Reader) ([]string, bool) {
 	}
 	Blank()
 	Header("Select tests to run")
+	Line(Cyan(" Profiles: quick / standard / full"))
 
 	for i, it := range items {
 		if i == 0 {
@@ -73,7 +74,7 @@ func Menu(items []MenuItem, in io.Reader) ([]string, bool) {
 	for {
 		// Диапазон печатается по факту, а не примером: пунктов уже десять, и
 		// «1,3,5» не отвечало на вопрос, докуда вообще можно считать.
-		write(Yellow(fmt.Sprintf(" Select (1-%d or a): ", len(items))))
+		write(Yellow(fmt.Sprintf(" Select (1-%d, a or profile): ", len(items))))
 		line, err := reader.ReadString('\n')
 		// Пустой ввод с ошибкой (закрытый tty, EOF) — выходим, не запуская ничего.
 		if err != nil && line == "" {
@@ -81,6 +82,8 @@ func Menu(items []MenuItem, in io.Reader) ([]string, bool) {
 		}
 		choice := strings.TrimSpace(strings.ToLower(line))
 		switch choice {
+		case "quick", "standard", "full":
+			return []string{choice}, true
 		case "0", "q", "quit", "exit":
 			return nil, false
 		case "", "a", "all":
