@@ -11,7 +11,41 @@ import (
 	"github.com/Zagorsky17/ServerOk/internal/netcheck"
 	"github.com/Zagorsky17/ServerOk/internal/report"
 	"github.com/Zagorsky17/ServerOk/internal/runner"
+	"github.com/Zagorsky17/ServerOk/internal/ui"
 )
+
+func TestSpeedSummaryLocations(t *testing.T) {
+	tests := []runner.Test{{ID: "speedtest", Title: "Speedtest", Run: func(c *runner.Context) error {
+		c.Rep.Speedtest = &report.Speedtest{Nodes: []report.SpeedNode{
+			{Name: "London, United Kingdom", Requested: "London, UK", DownMbps: 838.63, UploadMbps: 578.79},
+			{Name: "Amsterdam, Netherlands", Failed: true},
+			{Name: "Paris, France", DownMbps: 875.47, UploadMbps: 824.10},
+		}}
+		return nil
+	}}}
+	out := ui.Out
+	defer func() { ui.Out = out }()
+	for _, share := range []bool{false, true} {
+		var b strings.Builder
+		ui.Out = &b
+		if code := runTests(tests, runConfig{share: share, opts: runner.Options{Quiet: share}}); code != 0 {
+			t.Fatal(code)
+		}
+		got := ui.Strip(b.String())
+		for _, name := range []string{"London, United Kingdom", "Amsterdam, Netherlands", "Paris, France"} {
+			if strings.Contains(got, name) == share {
+				t.Errorf("share=%t, unexpected location output for %q:\n%s", share, name, got)
+			}
+		}
+		_, summary, _ := strings.Cut(got, "skipped\n")
+		summary, _, _ = strings.Cut(summary, "Speed test payload")
+		blocks := strings.Split(summary, "\n\n")
+		if len(blocks) != 3 || !strings.Contains(blocks[0], "838.63 Mbps\n") || !strings.HasSuffix(blocks[0], "578.79 Mbps") ||
+			!strings.HasSuffix(blocks[1], "failed") || !strings.Contains(blocks[2], "875.47 Mbps\n") || !strings.HasSuffix(blocks[2], "824.10 Mbps\n") {
+			t.Fatalf("want one block per server (share=%t):\n%s", share, got)
+		}
+	}
+}
 
 // Проверяем разбор размера с суффиксами. Кейс "1.5G" важен: дробные размеры
 // используются, чтобы уместить тест на почти полном диске.
