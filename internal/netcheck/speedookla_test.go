@@ -3,11 +3,13 @@ package netcheck
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/showwin/speedtest-go/speedtest"
@@ -18,6 +20,116 @@ import (
 
 // speedookla_test.go — то, что ломалось в замере против speedtest.net:
 // неразрешённый редирект на отдаче и страница ошибки, посчитанная как данные.
+
+func TestOoklaPostOnlyServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /speedtest/latency.txt":
+			http.Redirect(w, r, "/latency.txt", http.StatusTemporaryRedirect)
+		case "GET /latency.txt":
+			io.WriteString(w, "test=test\r\n")
+		case "POST /speedtest/upload.php":
+			io.Copy(io.Discard, r.Body)
+		case "GET /speedtest/" + ooklaDownFile:
+			io.WriteString(w, strings.Repeat("x", 1<<20))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s := &speedtest.Server{URL: srv.URL + "/speedtest/upload.php", Name: "London", Country: "United Kingdom"}
+	got := reachable(t.Context(), matchServers(speedtest.Servers{s}, node{Search: "London", Country: "United Kingdom"}), 3)
+	if len(got) != 1 || got[0] != s {
+		t.Fatal("working POST endpoint was excluded before the measurement")
+	}
+	var row report.SpeedNode
+	up, down, err := ooklaMeasure(t.Context(), s, func(string, ...any) {}, s.Name, 3<<20, &row)
+	if err != nil || up <= 0 || down <= 0 || row.UploadBytes != 1<<20 || row.DownBytes != 2<<20 {
+		t.Fatal(up, down, row.UploadBytes, row.DownBytes, err)
+	}
+}
+
+func TestOoklaLatencyProbe(t *testing.T) {
+	if got := reachable(t.Context(), speedtest.Servers{{URL: "http://bad%url"}}, 1); len(got) != 0 {
+		t.Fatal("invalid URL passed the probe")
+	}
+	for _, tt := range []struct {
+		name string
+		code int
+		body string
+		want int
+	}{
+		{"marker", 200, "test=test", 1},
+		{"empty", 200, "", 0},
+		{"challenge", 200, "<html>test=test</html>", 0},
+		{"missing", 404, "test=test", 0},
+		{"limited", 429, "test=test", 0},
+		{"failed", 500, "test=test", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/custom/latency.txt" {
+					w.WriteHeader(tt.code)
+					io.WriteString(w, tt.body)
+				}
+			}))
+			defer srv.Close()
+			got := reachable(t.Context(), speedtest.Servers{{URL: srv.URL + "/custom/upload.php"}}, 1)
+			if len(got) != tt.want {
+				t.Fatalf("got %d candidates, want %d", len(got), tt.want)
+			}
+		})
+	}
+}
+
+func TestOoklaNearestFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/offline/latency.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, "test=test\n")
+	}))
+	defer srv.Close()
+	servers := speedtest.Servers{
+		{URL: srv.URL + "/slow/upload.php", Latency: 20 * time.Millisecond},
+		{URL: srv.URL + "/offline/upload.php", Latency: time.Millisecond},
+		{URL: srv.URL + "/fast/upload.php", Latency: 5 * time.Millisecond},
+		{URL: srv.URL + "/timeout/upload.php", Latency: speedtest.PingTimeout},
+	}
+	targets := matchServers(servers, node{})
+	if len(targets) != 3 || targets[0] != servers[1] {
+		t.Fatal("expected candidates with a measured latency, fastest first")
+	}
+	got := reachable(t.Context(), targets, 2)
+	if len(got) != 2 || got[0] != servers[2] || got[1] != servers[0] {
+		t.Fatal("expected the two working servers in latency order")
+	}
+}
+
+func TestPickNearbyServers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "test=test\n")
+	}))
+	defer srv.Close()
+
+	// Список читается из памяти, а HTTP-пробы идут только на локальный сервер.
+	url := srv.URL + "/speedtest/upload.php"
+	list := `[{"id":"1","url":"` + url + `"},{"id":"2","url":"` + url + `"}]`
+	tr := &http.Transport{}
+	defer tr.CloseIdleConnections()
+	tr.RegisterProtocol("https", http.NewFileTransportFS(fstest.MapFS{
+		"api/js/servers": {Data: []byte(list)},
+	}))
+	// speedtest.New меняет транспорт по умолчанию даже при заданном WithDoer.
+	previous, previousList := http.DefaultClient.Transport, lastList
+	defer func() { http.DefaultClient.Transport, lastList = previous, previousList }()
+	client := speedtest.New(speedtest.WithDoer(&http.Client{Transport: tr}))
+	got, err := pickServers(t.Context(), client, node{})
+	if err != nil || len(got) != 2 || got[0].ID == got[1].ID {
+		t.Fatalf("want two usable nearby servers, got %d, err=%v", len(got), err)
+	}
+}
 
 // TestOoklaEndpoints: адрес из списка серверов отвечает редиректом, и лить
 // нужно уже на разрешённый адрес — тело POST через редирект не перепошлётся.
