@@ -4,7 +4,7 @@
 
 ServerOk runs VPS benchmarks and diagnostics in an SSH terminal. One executable opens the menu without network requests. External checks start when you run the corresponding tests.
 
-[Audit checklist](CHECKLIST.md) · [Profiles](#profiles) · [Reading results](#reading-results)
+[Profiles](#profiles) · [Reading results](#reading-results)
 
 ## Profiles
 
