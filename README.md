@@ -95,7 +95,44 @@ If you built with `go install` instead, the binary lands in
 
 ### Uninstalling
 
-Check the installed path with `command -v serverok`. If you installed the executable at `/usr/local/bin/serverok`, remove that file with `sudo rm /usr/local/bin/serverok`. A temporary installer run needs no uninstall. Report files remain at the paths you specified.
+Only needed if you installed it: a plain quick-start run leaves nothing to
+remove. `serverok` is a single static binary with no config files, services or
+background processes, so uninstalling means deleting one file.
+
+**1. Find where it is.** This prints the path of every copy on your `PATH`:
+
+```bash
+which -a serverok
+```
+
+No output means nothing is installed and there is nothing to do.
+
+**2. Delete it**, using the line that matches how you installed it:
+
+| How it was installed | Default location | Remove with |
+|---|---|---|
+| `install.sh --install` | `/usr/local/bin/serverok` | `sudo rm /usr/local/bin/serverok` |
+| `install.sh --install=<dir>` | `<dir>/serverok` | `rm <dir>/serverok` (prefix `sudo` if the directory is not yours) |
+| `go install` | `$(go env GOPATH)/bin/serverok`, or `$GOBIN/serverok` if `GOBIN` is set | `rm "$(go env GOPATH)/bin/serverok"` |
+| `git clone` + `make build` | `./serverok` inside the clone | `rm ./serverok` from the repository root |
+| Local test build | `./serverok-dev` | `rm ./serverok-dev` from the repository root |
+
+Check the path first. If `go env GOBIN` returns a directory, remove the `serverok` executable in that directory. Keep the source tree and any local changes.
+
+**3. Check it is gone:**
+
+```bash
+hash -r              # forget the cached path in the current shell
+which -a serverok    # no output = fully removed
+```
+
+**What is left behind.** Only the report files you asked for with `-json` /
+`-md`, in whatever directory you ran it from — delete them by hand if you no
+longer need them. The disk test removes its temporary file itself, even on
+Ctrl+C. After `go install`, the downloaded sources also stay in Go's module
+cache (`$(go env GOMODCACHE)`). It is shared with your other Go projects, so
+leave it alone unless you mean to clear it for all of them
+(`go clean -modcache`).
 
 ## The menu
 
