@@ -7,13 +7,13 @@ package report
 
 import (
 	"fmt"
-	"os"
+	"github.com/Zagorsky17/ServerOk/internal/ui"
 	"strings"
 )
 
 // WriteMarkdown сохраняет отчёт в Markdown.
 func WriteMarkdown(r *Report, path string) error {
-	return os.WriteFile(path, []byte(Markdown(r)), 0o644)
+	return writePrivate(path, []byte(Markdown(r)))
 }
 
 // Markdown собирает весь отчёт в одну строку Markdown.
@@ -21,8 +21,8 @@ func WriteMarkdown(r *Report, path string) error {
 // в модели не nil).
 func Markdown(r *Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# ServerOk report\n\n")
-	fmt.Fprintf(&b, "*Generated %s with ServerOk %s*\n\n", r.Generated.Format("2006-01-02 15:04:05 MST"), r.Version)
+	mdf(&b, "# ServerOk report\n\n")
+	mdf(&b, "*Generated %s with ServerOk %s*\n\n", r.Generated.Format("2006-01-02 15:04:05 MST"), r.Version)
 
 	if s := r.System; s != nil {
 		b.WriteString("## System\n\n| Field | Value |\n|---|---|\n")
@@ -31,7 +31,7 @@ func Markdown(r *Report) string {
 		// таблицы.
 		row := func(k, v string) {
 			if strings.TrimSpace(v) != "" {
-				fmt.Fprintf(&b, "| %s | %s |\n", k, v)
+				mdf(&b, "| %s | %s |\n", k, v)
 			}
 		}
 		row("CPU Model", s.CPUModel)
@@ -59,39 +59,39 @@ func Markdown(r *Report) string {
 	if c := r.CPU; c != nil {
 		b.WriteString("## CPU benchmark\n\n| Workload | Single-thread | Multi-thread |\n|---|---|---|\n")
 		for _, w := range c.Workloads {
-			fmt.Fprintf(&b, "| %s | %.2f %s | %.2f %s |\n", w.Name, w.Single, w.Unit, w.Multi, w.Unit)
+			mdf(&b, "| %s | %.2f %s | %.2f %s |\n", w.Name, w.Single, w.Unit, w.Multi, w.Unit)
 		}
-		fmt.Fprintf(&b, "| **Score** | **%.0f pts** | **%.0f pts** |\n\n", c.Score.Single, c.Score.Multi)
+		mdf(&b, "| **Score** | **%.0f pts** | **%.0f pts** |\n\n", c.Score.Single, c.Score.Multi)
 	}
 
 	if m := r.Memory; m != nil {
 		b.WriteString("## Memory\n\n| Metric | Value |\n|---|---|\n")
-		fmt.Fprintf(&b, "| Write | %.2f GB/s |\n| Read | %.2f GB/s |\n| Copy | %.2f GB/s |\n| Random access | %.1f ns |\n\n",
+		mdf(&b, "| Write | %.2f GB/s |\n| Read | %.2f GB/s |\n| Copy | %.2f GB/s |\n| Random access | %.1f ns |\n\n",
 			m.WriteGBs, m.ReadGBs, m.CopyGBs, m.LatencyNs)
 	}
 
 	if d := r.Disk; d != nil {
 		b.WriteString("## Disk I/O\n\n| Run | Speed |\n|---|---|\n")
 		for i, v := range d.Runs {
-			fmt.Fprintf(&b, "| %s run | %s |\n", ordinal(i+1), MBs(v))
+			mdf(&b, "| %s run | %s |\n", ordinal(i+1), MBs(v))
 		}
-		fmt.Fprintf(&b, "| **Average** | **%s** |\n", MBs(d.Average))
+		mdf(&b, "| **Average** | **%s** |\n", MBs(d.Average))
 		if d.RandWrIOPS > 0 {
-			fmt.Fprintf(&b, "| 4K random write | %.0f IOPS |\n", d.RandWrIOPS)
+			mdf(&b, "| 4K random write | %.0f IOPS |\n", d.RandWrIOPS)
 		}
 		b.WriteString("\n")
 	}
 
 	if s := r.Speedtest; s != nil {
 		b.WriteString("## Speedtest\n\n")
-		fmt.Fprintf(&b, "Method: %s\n\n", SpeedMethodLabel(s.Method, s.Set))
+		mdf(&b, "Method: %s\n\n", SpeedMethodLabel(s.Method, s.Set))
 		b.WriteString("| Node | Upload | Download | Latency |\n|---|---|---|---|\n")
 		for _, n := range s.Nodes {
 			if n.Failed {
-				fmt.Fprintf(&b, "| %s | Test failed | | |\n", n.Name)
+				mdf(&b, "| %s | Test failed | | |\n", n.Name)
 				continue
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", n.Name, Speed(n.UploadMbps), Speed(n.DownMbps), Latency(n.LatencyMs))
+			mdf(&b, "| %s | %s | %s | %s |\n", n.Name, Speed(n.UploadMbps), Speed(n.DownMbps), Latency(n.LatencyMs))
 		}
 		b.WriteString("\n")
 	}
@@ -99,30 +99,30 @@ func Markdown(r *Report) string {
 	if i := r.IP; i != nil {
 		b.WriteString("## IP information\n\n| Field | Value |\n|---|---|\n")
 		if g := i.IPv4; g != nil {
-			fmt.Fprintf(&b, "| IPv4 | %s |\n| ASN | %s |\n| Location | %s |\n| IP type | %s |\n",
+			mdf(&b, "| IPv4 | %s |\n| ASN | %s |\n| Location | %s |\n| IP type | %s |\n",
 				g.IP, JoinNonEmpty(" ", g.ASN, g.ASName), JoinNonEmpty(", ", g.City, g.Region, g.Country), ipType(g))
 		}
 		if g := i.IPv6; g != nil {
-			fmt.Fprintf(&b, "| IPv6 | %s |\n", g.IP)
+			mdf(&b, "| IPv6 | %s |\n", g.IP)
 		}
 		if d := i.RDAP; d != nil {
-			fmt.Fprintf(&b, "| Network | %s |\n| CIDR | %s |\n| Registry | %s |\n| Registered | %s |\n",
+			mdf(&b, "| Network | %s |\n| CIDR | %s |\n| Registry | %s |\n| Registered | %s |\n",
 				d.Name, strings.Join(d.CIDR, ", "), d.Registry, d.Registered)
 			for _, e := range d.Entities {
-				fmt.Fprintf(&b, "| %s | %s |\n", strings.Join(e.Roles, "/"), JoinNonEmpty(" · ", e.Name, e.Handle, e.Country))
+				mdf(&b, "| %s | %s |\n", strings.Join(e.Roles, "/"), JoinNonEmpty(" · ", e.Name, e.Handle, e.Country))
 			}
 			if d.Abuse != nil {
-				fmt.Fprintf(&b, "| Abuse contact | %s |\n", JoinNonEmpty(" · ", d.Abuse.Name, d.Abuse.Email, d.Abuse.Phone))
+				mdf(&b, "| Abuse contact | %s |\n", JoinNonEmpty(" · ", d.Abuse.Name, d.Abuse.Email, d.Abuse.Phone))
 			}
 		}
 		b.WriteString("\n")
 	}
 
 	if bl := r.Blacklist; bl != nil {
-		fmt.Fprintf(&b, "## IP reputation\n\nListed on **%d of %d** DNSBLs.\n\n", bl.ListedCount, bl.Checked)
+		mdf(&b, "## IP reputation\n\nListed on **%d of %d** DNSBLs.\n\n", bl.ListedCount, bl.Checked)
 		b.WriteString("| Zone | Status | Code |\n|---|---|---|\n")
 		for _, e := range bl.Entries {
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", e.Zone, e.Status, e.Code)
+			mdf(&b, "| %s | %s | %s |\n", e.Zone, e.Status, e.Code)
 		}
 		b.WriteString("\n")
 	}
@@ -130,7 +130,7 @@ func Markdown(r *Report) string {
 	if u := r.Unblock; u != nil {
 		b.WriteString("## Service availability\n\n| Service | Status | Region |\n|---|---|---|\n")
 		for _, it := range u.Items {
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", it.Service, it.Status, JoinNonEmpty(" ", it.Region, it.Detail))
+			mdf(&b, "| %s | %s | %s |\n", it.Service, it.Status, JoinNonEmpty(" ", it.Region, it.Detail))
 		}
 		b.WriteString("\n")
 	}
@@ -138,9 +138,9 @@ func Markdown(r *Report) string {
 	if bk := r.Blocking; bk != nil {
 		b.WriteString("## Service blocking\n\n| Service | Endpoint | Status | Detail |\n|---|---|---|---|\n")
 		for _, s := range bk.Services {
-			fmt.Fprintf(&b, "| **%s** | | **%s** | |\n", s.Name, s.Status)
+			mdf(&b, "| **%s** | | **%s** | |\n", s.Name, s.Status)
 			for _, p := range s.Probes {
-				fmt.Fprintf(&b, "| | %s | %s | %s |\n", p.Host, p.Status, p.Detail)
+				mdf(&b, "| | %s | %s | %s |\n", p.Host, p.Status, p.Detail)
 			}
 		}
 		b.WriteString("\n")
@@ -154,26 +154,26 @@ func Markdown(r *Report) string {
 				if l.Err != "" {
 					v = "unreachable"
 				}
-				fmt.Fprintf(&b, "| %s | %s | %s |\n", l.Name, v, l.Method)
+				mdf(&b, "| %s | %s | %s |\n", l.Name, v, l.Method)
 			}
 			b.WriteString("\n")
 		}
 		if len(n.Ports) > 0 {
 			b.WriteString("## Outbound ports\n\n| Port | Service | Status |\n|---|---|---|\n")
 			for _, p := range n.Ports {
-				fmt.Fprintf(&b, "| %d | %s | %s |\n", p.Port, p.Service, openClosed(p.Open))
+				mdf(&b, "| %d | %s | %s |\n", p.Port, p.Service, openClosed(p.Open))
 			}
 			b.WriteString("\n")
 		}
 		if s := n.Stack; s != nil {
 			b.WriteString("## Network stack\n\n| Field | Value |\n|---|---|\n")
-			fmt.Fprintf(&b, "| IPv4 / IPv6 | %s / %s |\n| MTU | %d |\n| Congestion control | %s |\n| BBR | %s |\n| Public resolver | %s |\n\n",
+			mdf(&b, "| IPv4 / IPv6 | %s / %s |\n| MTU | %d |\n| Congestion control | %s |\n| BBR | %s |\n| Public resolver | %s |\n\n",
 				yesNo(s.IPv4), yesNo(s.IPv6), s.MTU, s.CCCurrent, yesNo(s.BBR), JoinNonEmpty(" ", s.ResolverIP, s.ResolverCC))
 		}
 		for _, t := range n.Traces {
-			fmt.Fprintf(&b, "## Traceroute — %s\n\n", t.Target)
+			mdf(&b, "## Traceroute — %s\n\n", t.Target)
 			if t.Note != "" {
-				fmt.Fprintf(&b, "*%s*\n\n", t.Note)
+				mdf(&b, "*%s*\n\n", t.Note)
 			}
 			if len(t.Hops) > 0 {
 				b.WriteString("| # | IP | AS | RTT |\n|---|---|---|---|\n")
@@ -182,7 +182,7 @@ func Markdown(r *Report) string {
 					if ip == "" {
 						ip = "*"
 					}
-					fmt.Fprintf(&b, "| %d | %s | %s | %s |\n", h.N, ip, JoinNonEmpty(" ", h.ASN, h.Org), Latency(h.RTTMs))
+					mdf(&b, "| %d | %s | %s | %s |\n", h.N, ip, JoinNonEmpty(" ", h.ASN, h.Org), Latency(h.RTTMs))
 				}
 				b.WriteString("\n")
 			}
@@ -193,7 +193,7 @@ func Markdown(r *Report) string {
 		b.WriteString("## Domain\n\n| Field | Value |\n|---|---|\n")
 		row := func(k, v string) {
 			if strings.TrimSpace(v) != "" {
-				fmt.Fprintf(&b, "| %s | %s |\n", k, v)
+				mdf(&b, "| %s | %s |\n", k, v)
 			}
 		}
 		row("Domain", JoinNonEmpty(" / ", d.Domain, d.Unicode))
@@ -225,21 +225,25 @@ func Markdown(r *Report) string {
 			row("AAAA", strings.Join(dns.AAAA, ", "))
 			row("NS", strings.Join(dns.NS, ", "))
 			row("MX", strings.Join(dns.MX, ", "))
-			row("TXT", strings.Join(dns.TXT, "<br>"))
+			row("TXT", strings.Join(dns.TXT, ", "))
 			row("Resolver", dns.Err)
 			b.WriteString("\n")
 		}
 		if raw := strings.TrimSpace(d.Raw); raw != "" {
 			// Сырая запись — в блоке кода: в ней есть символы, которые
 			// Markdown иначе истолкует как разметку.
-			fmt.Fprintf(&b, "### Raw WHOIS record\n\n```\n%s\n```\n\n", raw)
+			b.WriteString("### Raw WHOIS record\n\n")
+			for _, line := range strings.Split(raw, "\n") {
+				fmt.Fprintf(&b, "    %s\n", ui.Clean(line))
+			}
+			b.WriteString("\n")
 		}
 	}
 
 	if len(r.Failures) > 0 {
 		b.WriteString("## Notes\n\n")
 		for _, f := range r.Failures {
-			fmt.Fprintf(&b, "- **%s**: %s\n", f.Test, f.Reason)
+			mdf(&b, "- **%s**: %s\n", f.Test, f.Reason)
 		}
 	}
 	return b.String()
@@ -288,4 +292,15 @@ func ipType(g *Geo) string {
 		return "residential/unclassified"
 	}
 	return strings.Join(flags, ", ")
+}
+
+var markdownEscape = strings.NewReplacer("\\", "\\\\", "|", "\\|", "<", "&lt;", ">", "&gt;", "[", "\\[", "]", "\\]", "*", "\\*", "_", "\\_", "`", "\\`")
+
+func mdf(b *strings.Builder, format string, args ...any) {
+	for i, v := range args {
+		if s, ok := v.(string); ok {
+			args[i] = markdownEscape.Replace(ui.Clean(s))
+		}
+	}
+	fmt.Fprintf(b, format, args...)
 }

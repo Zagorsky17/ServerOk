@@ -15,6 +15,7 @@ package ui
 import (
 	"os"
 	"strings"
+	"unicode"
 
 	"golang.org/x/term"
 )
@@ -76,6 +77,7 @@ const (
 
 // paint оборачивает строку в ANSI-код, если цвет включён.
 func paint(code, s string) string {
+	s = Clean(s)
 	if !colorEnabled || s == "" {
 		return s
 	}
@@ -115,3 +117,13 @@ func Strip(s string) string {
 // visibleLen — число видимых символов (рун) без учёта ANSI-кодов.
 // Именно им выравнивает колонки Row в box.go.
 func visibleLen(s string) int { return len([]rune(Strip(s))) }
+
+// Clean neutralizes external terminal controls before we add our own styling.
+func Clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return ' '
+		}
+		return r
+	}, s)
+}

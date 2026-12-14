@@ -33,13 +33,10 @@ const lookupTimeout = 8 * time.Second
 // Адреса сервисов вынесены в переменные, чтобы тесты могли подменить их на
 // локальный httptest-сервер (см. geo_test.go).
 //
-// Провайдеры перебираются по очереди — первый, кто ответит осмысленно,
-// побеждает. ip-api.com стоит первым, потому что отдаёт больше всего полей
-// (ASN, признаки hosting/proxy), но работает по HTTP — отсюда проверка
-// адреса в sanitize.
+// Два независимых HTTPS-источника. Резервный HTTP отмечается явно.
 var (
 	ipAPIURL   = "http://ip-api.com/json/?fields=status,message,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as,asname,mobile,proxy,hosting,query"
-	ipAPIByIP  = "http://ip-api.com/json/"
+	ipAPIByIP  = "https://ipwho.is/"
 	ipInfoURL  = "https://ipinfo.io/json"
 	ipWhoIsURL = "https://ipwho.is/"
 )
@@ -77,7 +74,7 @@ func LookupGeo(ctx context.Context, f netutil.Family) (*report.Geo, error) {
 	for _, p := range providers {
 		g, err := p(ctx, client)
 		if err == nil && g != nil {
-			if err := sanitize(g); err != nil {
+			if err := sanitize(g, f); err != nil {
 				lastErr = err
 				continue
 			}
@@ -108,9 +105,9 @@ func LookupGeo(ctx context.Context, f netutil.Family) (*report.Geo, error) {
 // Это единственная точка, где ответ провайдера становится доверенным: дальше
 // на него полагаются построение URL для RDAP, DNS-запросы к чёрным спискам и
 // вызов whois. Проверка обязана оставаться здесь, а не у потребителей.
-func sanitize(g *report.Geo) error {
+func sanitize(g *report.Geo, family netutil.Family) error {
 	parsed := net.ParseIP(strings.TrimSpace(g.IP))
-	if parsed == nil {
+	if !publicIP(parsed) || (family == netutil.IPv4 && parsed.To4() == nil) || (family == netutil.IPv6 && parsed.To4() != nil) {
 		return fmt.Errorf("provider %s returned a malformed address %q", g.Source, report.Truncate(g.IP, 40))
 	}
 	g.IP = parsed.String()
@@ -140,7 +137,7 @@ func ResetCache() {
 type providerFunc func(context.Context, *http.Client) (*report.Geo, error)
 
 // providers перебираются по порядку; побеждает первый осмысленный ответ.
-var providers = []providerFunc{fromIPAPI, fromIPInfo, fromIPWhoIs}
+var providers = []providerFunc{fromIPInfo, fromIPWhoIs, fromIPAPI}
 
 // fromIPAPI — ip-api.com: самый информативный источник, единственный, кто
 // прямо сообщает признаки hosting/proxy/mobile. Работает по HTTP.
@@ -183,7 +180,7 @@ func fromIPAPI(ctx context.Context, c *http.Client) (*report.Geo, error) {
 		IP: v.Query, ASN: asn, ASName: asName, Org: v.Org, ISP: v.ISP,
 		Country: v.Country, CountryCode: v.CC, Region: v.RegionName, City: v.City,
 		Timezone: v.Timezone, Lat: v.Lat, Lon: v.Lon,
-		Hosting: v.Hosting, Proxy: v.Proxy, Mobile: v.Mobile, Source: "ip-api.com",
+		Hosting: v.Hosting, Proxy: v.Proxy, Mobile: v.Mobile, Source: "ip-api.com (unverified HTTP)",
 	}, nil
 }
 
@@ -220,7 +217,10 @@ func fromIPInfo(ctx context.Context, c *http.Client) (*report.Geo, error) {
 
 // fromIPWhoIs — ipwho.is: последний резерв, если первые два недоступны.
 func fromIPWhoIs(ctx context.Context, c *http.Client) (*report.Geo, error) {
-	resp, err := netutil.Get(ctx, c, ipWhoIsURL, 1<<16, nil)
+	return whoIsAt(ctx, c, ipWhoIsURL)
+}
+func whoIsAt(ctx context.Context, c *http.Client, endpoint string) (*report.Geo, error) {
+	resp, err := netutil.Get(ctx, c, endpoint, 1<<16, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -306,38 +306,43 @@ func SummaryFields(g *report.Geo) (org, location, region string) {
 // сервисы. Аргумент проверяется до запроса.
 func LookupGeoIP(ctx context.Context, ip string) (*report.Geo, error) {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
-	if parsed == nil {
-		return nil, fmt.Errorf("not an IP address: %q", report.Truncate(ip, 40))
+	if !publicIP(parsed) {
+		return nil, fmt.Errorf("not a public IP address: %q", report.Truncate(ip, 40))
 	}
 	c := netutil.Client(netutil.Any, lookupTimeout)
 	defer c.CloseIdleConnections()
-	url := ipAPIByIP + parsed.String() + "?fields=status,message,country,countryCode,regionName,city,isp,org,as,query"
-	resp, err := netutil.Get(ctx, c, url, 1<<16, nil)
+	g, err := whoIsAt(ctx, c, ipAPIByIP+parsed.String())
 	if err != nil {
 		return nil, err
 	}
-	var v struct {
-		Status     string `json:"status"`
-		Message    string `json:"message"`
-		Query      string `json:"query"`
-		Country    string `json:"country"`
-		CC         string `json:"countryCode"`
-		RegionName string `json:"regionName"`
-		City       string `json:"city"`
-		ISP        string `json:"isp"`
-		Org        string `json:"org"`
-		AS         string `json:"as"`
+	if !parsed.Equal(net.ParseIP(g.IP)) {
+		return nil, errors.New("geolocation address mismatch")
 	}
-	if err := json.Unmarshal(resp.Body, &v); err != nil {
-		return nil, err
+	return g, nil
+}
+
+func publicIP(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
 	}
-	if v.Status != "success" {
-		return nil, fmt.Errorf("ip-api: %s", v.Message)
+	v := ip.To4()
+	return v == nil || (v[0] != 0 && v[0] < 224 && !(v[0] == 100 && v[1]&192 == 64))
+}
+
+// VerifyGeo compares independent HTTPS answers only for the explicit IP test.
+func VerifyGeo(ctx context.Context, g *report.Geo, f netutil.Family) error {
+	if g.Source != "ipinfo.io" {
+		return nil
 	}
-	asn, asName := splitAS(v.AS)
-	return &report.Geo{
-		IP: v.Query, ASN: asn, ASName: asName, Org: v.Org, ISP: v.ISP,
-		Country: v.Country, CountryCode: v.CC, Region: v.RegionName, City: v.City,
-		Source: "ip-api.com",
-	}, nil
+	client := netutil.Client(f, lookupTimeout)
+	defer client.CloseIdleConnections()
+	other, err := fromIPWhoIs(ctx, client)
+	if err != nil || sanitize(other, f) != nil {
+		return nil
+	}
+	if other.IP != g.IP || (other.CountryCode != "" && g.CountryCode != "" && other.CountryCode != g.CountryCode) {
+		g.Source += " (unconfirmed)"
+		return fmt.Errorf("IP or country differs between ipinfo.io and ipwho.is (%s)", f)
+	}
+	return nil
 }

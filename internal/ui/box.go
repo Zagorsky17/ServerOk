@@ -48,7 +48,7 @@ func Header(title string) {
 	}
 	left := dashes / 2
 	right := dashes - left
-	Line(Yellow(strings.Repeat("-", left)) + Bold(White(t)) + Yellow(strings.Repeat("-", right)))
+	Line(Yellow(strings.Repeat("-", left)) + Bold(t) + Yellow(strings.Repeat("-", right)))
 }
 
 // KV печатает выровненную строку «Ключ                : значение».

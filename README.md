@@ -302,9 +302,8 @@ Picking the speedtest from the interactive menu asks which of these to run;
   which method produced the number. Replies are matched against the probe
   (peer, sequence, and id on a raw socket), so parallel anchors cannot borrow
   each other's timings.
-* **Addresses returned by the geolocation APIs are validated** before they are
-  used in an RDAP URL, a DNSBL query or a `whois` argument — ip-api.com is
-  plain HTTP on the free tier, so its answer is treated as untrusted input.
+* **IP lookup** prefers HTTPS and checks address family and scope. The IP test flags conflicting answers. The last fallback, ip-api.com, uses HTTP and is marked unverified.
+* New JSON and Markdown files use owner-only permissions (0600). Use distinct regular files. Release builds publish signed provenance for the archives and checksum list. Verify a downloaded archive with `gh attestation verify serverok_linux_amd64.tar.gz --repo Zagorsky17/ServerOk` once the release includes attestations.
 * **Spamhaus and some other DNSBLs refuse queries from public resolvers**
   (1.1.1.1, 8.8.8.8) and answer `127.255.255.x`. That is shown as
   `unavailable`, never as a listing.
@@ -352,7 +351,7 @@ all derive from that registry.
 
 ## Technologies
 
-* **[Go](https://go.dev/)** (1.26) — the whole tool is a single dependency-free
+* **[Go](https://go.dev/)** (1.27.5+) — the whole tool is a single dependency-free
   static binary; no runtime, no interpreter needed on the target server.
 * **[gopsutil](https://github.com/shirou/gopsutil)** — cross-platform host,
   CPU, memory and disk facts for System Information.

@@ -26,6 +26,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -105,6 +106,9 @@ func main() {
 		return
 	}
 
+	if err := checkOutputs(*jsonOut, *mdOut); err != nil {
+		fail(err)
+	}
 	size, err := parseSize(*diskSize)
 	if err != nil {
 		fail(err)
@@ -442,6 +446,33 @@ Flags:
 // fail печатает ошибку разбора аргументов и завершает программу с кодом 2 —
 // как принято для неверного использования утилиты.
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "serverok: "+err.Error())
+	fmt.Fprintln(os.Stderr, "serverok: "+ui.Clean(err.Error()))
 	os.Exit(2)
+}
+
+func checkOutputs(a, b string) error {
+	if a == "" || b == "" {
+		return nil
+	}
+	resolve := func(p string) (string, error) {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(filepath.Join(dir, filepath.Base(p)))
+	}
+	x, err := resolve(a)
+	if err != nil {
+		return err
+	}
+	y, err := resolve(b)
+	if err != nil {
+		return err
+	}
+	sa, ea := os.Stat(a)
+	sb, eb := os.Stat(b)
+	if x == y || (ea == nil && eb == nil && os.SameFile(sa, sb)) {
+		return fmt.Errorf("-json and -md need different files")
+	}
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Zagorsky17/ServerOk/internal/netutil"
+	"github.com/Zagorsky17/ServerOk/internal/report"
 )
 
 // geo_test.go — разбор ответов геолокации и, главное, защита от недоверенных
@@ -78,14 +79,14 @@ func TestLookupGeoMemoizes(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		_, _ = w.Write([]byte(`{"status":"success","query":"198.51.100.9"}`))
+		_, _ = w.Write([]byte(`{"ip":"198.51.100.9"}`))
 	}))
 	defer srv.Close()
 
-	old := ipAPIURL
-	ipAPIURL = srv.URL
+	old := ipInfoURL
+	ipInfoURL = srv.URL
 	ResetCache()
-	defer func() { ipAPIURL = old; ResetCache() }()
+	defer func() { ipInfoURL = old; ResetCache() }()
 
 	for i := 0; i < 3; i++ {
 		if _, err := LookupGeo(context.Background(), netutil.IPv4); err != nil {
@@ -94,5 +95,18 @@ func TestLookupGeoMemoizes(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("provider called %d times, want 1 (result must be memoized)", calls)
+	}
+}
+
+func TestGeoFamily(t *testing.T) {
+	for _, v := range []string{"127.0.0.1", "::1", "10.1.2.3", "100.64.10.1", "2001:db8::1"} {
+		if sanitize(&report.Geo{IP: v}, netutil.IPv4) == nil {
+			t.Error(v)
+		}
+	}
+	serveJSON(t, `{"success":true,"ip":"203.0.113.8"}`)
+	g := &report.Geo{IP: "203.0.113.7", Source: "ipinfo.io"}
+	if VerifyGeo(t.Context(), g, netutil.IPv4) == nil {
+		t.Error("expected conflict")
 	}
 }

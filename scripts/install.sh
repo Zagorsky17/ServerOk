@@ -132,9 +132,14 @@ if ! fetch "$BASE/$ARCHIVE" "$TMPDIR_ST/$ARCHIVE"; then
 fi
 if fetch "$BASE/checksums.txt" "$TMPDIR_ST/checksums.txt" 2>/dev/null; then
 	verify_checksum "$TMPDIR_ST/$ARCHIVE" "$TMPDIR_ST/checksums.txt" "$ARCHIVE"
+elif [ "$NO_VERIFY" -eq 1 ]; then
+	red "WARNING: checksum file unavailable, --no-verify was given"
+else
+	die "cannot download checksums.txt"
 fi
 
-tar -xzf "$TMPDIR_ST/$ARCHIVE" -C "$TMPDIR_ST"
+tar -xzf "$TMPDIR_ST/$ARCHIVE" -C "$TMPDIR_ST" "$BINARY"
+[ -f "$TMPDIR_ST/$BINARY" ] && [ ! -L "$TMPDIR_ST/$BINARY" ] || die "invalid executable"
 chmod +x "$TMPDIR_ST/$BINARY"
 
 if [ -n "$INSTALL_DIR" ]; then
