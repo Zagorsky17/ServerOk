@@ -9,6 +9,7 @@ package report
 // он гарантированно совпадает с содержимым JSON/Markdown.
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -683,8 +684,8 @@ func probePath(p BlockProbe) string {
 	return strings.TrimSuffix(path, ">")
 }
 
-// Only fixed labels and numeric fields belong in the shareable summary.
-func PrintSummary(r *Report) {
+// В режиме -share оставляем только фиксированные подписи и числа.
+func PrintSummary(r *Report, share bool) {
 	ui.Blank()
 	ui.Header("Summary")
 	ui.Line(fmt.Sprintf(" %d started · %d failed · %d skipped", len(r.Tests), len(r.Failures), len(r.Skipped)))
@@ -710,12 +711,33 @@ func PrintSummary(r *Report) {
 			total += n.UploadBytes + n.DownBytes
 		}
 		for i, n := range s.Nodes {
+			if i > 0 {
+				ui.Blank()
+			}
+			label := fmt.Sprintf(" %2d", i+1)
+			if !share {
+				if name := cmp.Or(n.Name, n.Requested); name != "" {
+					label += " " + ui.Bold(name)
+				}
+			}
 			if n.Failed {
-				ui.Line(fmt.Sprintf(" %2d failed", i+1))
+				ui.Line(label + " " + ui.Red("failed"))
 				continue
 			}
-			ui.Line(fmt.Sprintf(" %2d down ", i+1) + ui.Bar(n.DownMbps, peak) + " " + Speed(n.DownMbps))
-			ui.Line("    up   " + ui.Bar(n.UploadMbps, peak) + " " + Speed(n.UploadMbps))
+			down := "down " + ui.Bar(n.DownMbps, peak) + " " + Speed(n.DownMbps)
+			up := "up   " + ui.Bar(n.UploadMbps, peak) + " " + Speed(n.UploadMbps)
+			const col = 28
+			if !share && ui.Width >= 65 && len(ui.Strip(label)) < col {
+				ui.Row([]int{col}, label, down)
+				ui.Row([]int{col}, "", up)
+				continue
+			}
+			if !share {
+				ui.Line(label)
+				label = "   "
+			}
+			ui.Line(label + " " + down)
+			ui.Line("    " + up)
 		}
 		ui.KV("Speed test payload", HumanBytes(uint64(total)))
 	}

@@ -394,7 +394,7 @@ func runTests(sel []runner.Test, c runConfig) int {
 	rep.Duration = time.Since(start).Round(time.Second).String()
 
 	if !c.quiet {
-		report.PrintSummary(rep)
+		report.PrintSummary(rep, c.share)
 		if !c.share {
 			report.PrintFailures(rep)
 		}
