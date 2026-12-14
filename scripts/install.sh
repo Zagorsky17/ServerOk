@@ -138,7 +138,8 @@ else
 	die "cannot download checksums.txt"
 fi
 
-tar -xzf "$TMPDIR_ST/$ARCHIVE" -C "$TMPDIR_ST" "$BINARY"
+# Keep the installing user's ownership, even when extracting as root.
+tar -xozf "$TMPDIR_ST/$ARCHIVE" -C "$TMPDIR_ST" "$BINARY"
 [ -f "$TMPDIR_ST/$BINARY" ] && [ ! -L "$TMPDIR_ST/$BINARY" ] || die "invalid executable"
 chmod +x "$TMPDIR_ST/$BINARY"
 
