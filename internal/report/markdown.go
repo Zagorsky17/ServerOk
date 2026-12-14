@@ -62,12 +62,14 @@ func Markdown(r *Report) string {
 			mdf(&b, "| %s | %.2f %s | %.2f %s |\n", w.Name, w.Single, w.Unit, w.Multi, w.Unit)
 		}
 		mdf(&b, "| **Score** | **%.0f pts** | **%.0f pts** |\n\n", c.Score.Single, c.Score.Multi)
+		mdf(&b, "%s\n\n", c.stats())
 	}
 
 	if m := r.Memory; m != nil {
 		b.WriteString("## Memory\n\n| Metric | Value |\n|---|---|\n")
-		mdf(&b, "| Write | %.2f GB/s |\n| Read | %.2f GB/s |\n| Copy | %.2f GB/s |\n| Random access | %.1f ns |\n\n",
+		mdf(&b, "| Write | %.2f GiB/s |\n| Read | %.2f GiB/s |\n| Copy | %.2f GiB/s |\n| Random access | %.1f ns |\n\n",
 			m.WriteGBs, m.ReadGBs, m.CopyGBs, m.LatencyNs)
+		mdf(&b, "%s\n\n", m.stats())
 	}
 
 	if d := r.Disk; d != nil {
@@ -79,8 +81,14 @@ func Markdown(r *Report) string {
 		if len(d.Runs) > 0 {
 			mdf(&b, "| Median | %s |\n| Max − min | %s |\n", MBs(d.Median), MBs(d.Spread))
 		}
+		if d.ReadMiB > 0 {
+			mdf(&b, "| Sequential read | %s (%s) |\n", MBs(d.ReadMiB), d.CacheMode)
+		}
+		if d.RandReadIOPS > 0 {
+			mdf(&b, "| 4K random read | %s |\n", ioStats(d.RandReadIOPS, d.ReadP50, d.ReadP95))
+		}
 		if d.RandWrIOPS > 0 {
-			mdf(&b, "| 4K random write | %.0f IOPS |\n", d.RandWrIOPS)
+			mdf(&b, "| 4K random write | %s |\n", ioStats(d.RandWrIOPS, d.WriteP50, d.WriteP95))
 		}
 		b.WriteString("\n")
 	}
@@ -96,6 +104,9 @@ func Markdown(r *Report) string {
 				continue
 			}
 			mdf(&b, "| %s | %s | %s | %s |\n", name, Speed(n.UploadMbps), Speed(n.DownMbps), Latency(n.LatencyMs))
+			if n.Up.Streams > 0 {
+				mdf(&b, "| Statistics | %s | %s | |\n", n.Up.detail(), n.Down.detail())
+			}
 		}
 		b.WriteString("\n")
 	}
@@ -156,13 +167,15 @@ func Markdown(r *Report) string {
 
 	if n := r.Network; n != nil {
 		if len(n.Latency) > 0 {
-			b.WriteString("## Latency\n\n| Anchor | RTT | Method |\n|---|---|---|\n")
+			b.WriteString("## Latency\n\n| Anchor | Median RTT | Method | Loss | Details |\n|---|---|---|---|---|\n")
 			for _, l := range n.Latency {
 				v := Latency(l.RTTMs)
+				details := l.stats()
 				if l.Err != "" {
 					v = "unreachable"
+					details = l.Err
 				}
-				mdf(&b, "| %s | %s | %s |\n", l.Name, v, l.Method)
+				mdf(&b, "| %s | %s | %s | %.0f%% | %s |\n", l.Name, v, l.Method, l.LossPc, details)
 			}
 			b.WriteString("\n")
 		}

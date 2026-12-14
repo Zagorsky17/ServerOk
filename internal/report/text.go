@@ -92,7 +92,16 @@ func PrintDisk(d *DiskIO) {
 		ui.KV("Median / range", MBs(d.Median)+" / "+MBs(d.Spread))
 	}
 	if d.RandWrIOPS > 0 {
-		ui.KV("4K Rand Write", fmt.Sprintf("%.0f IOPS", d.RandWrIOPS))
+		ui.KV("4K Rand Write", ioStats(d.RandWrIOPS, d.WriteP50, d.WriteP95))
+	}
+	if d.ReadMiB > 0 {
+		ui.KV("Sequential read", MBs(d.ReadMiB))
+	}
+	if d.RandReadIOPS > 0 {
+		ui.KV("4K Rand Read", ioStats(d.RandReadIOPS, d.ReadP50, d.ReadP95))
+	}
+	if d.CacheMode != "" {
+		ui.KV("Read mode", d.CacheMode)
 	}
 	if d.ReducedSize {
 		ui.Note(fmt.Sprintf("test size reduced to %s (low free space on %s)", HumanBytes(d.TestSize), d.Path))
@@ -130,16 +139,18 @@ func PrintCPU(c *CPUBench) {
 		ui.Green(fmt.Sprintf("%.0f pts", c.Score.Multi)))
 	ui.Line("  1 CPU  " + ui.Bar(c.Score.Single, max(c.Score.Single, c.Score.Multi)))
 	ui.Line("  All    " + ui.Bar(c.Score.Multi, max(c.Score.Single, c.Score.Multi)))
+	ui.Note(c.stats())
 	ui.KV("Threads used", fmt.Sprintf("%d (scaling x%.2f)", c.Threads, c.Score.Scaling))
 }
 
 // PrintMemory печатает пропускную способность памяти и задержку доступа.
 func PrintMemory(m *MemBench) {
-	ui.KV("Memory Write", fmt.Sprintf("%.2f GB/s", m.WriteGBs))
-	ui.KV("Memory Read", fmt.Sprintf("%.2f GB/s", m.ReadGBs))
-	ui.KV("Memory Copy", fmt.Sprintf("%.2f GB/s", m.CopyGBs))
+	ui.KV("Memory Write", fmt.Sprintf("%.2f GiB/s", m.WriteGBs))
+	ui.KV("Memory Read", fmt.Sprintf("%.2f GiB/s", m.ReadGBs))
+	ui.KV("Memory Copy", fmt.Sprintf("%.2f GiB/s", m.CopyGBs))
 	ui.KV("Random Access", fmt.Sprintf("%.1f ns", m.LatencyNs))
-	ui.KV("Buffer Size", HumanBytes(m.BufferBytes))
+	ui.KV("Buffer / latency", HumanBytes(m.BufferBytes)+" / "+HumanBytes(uint64(m.ChaseBytes)))
+	ui.Note(m.stats())
 }
 
 var speedWidths = []int{19, 18, 20, 12}
@@ -162,6 +173,10 @@ func PrintSpeedtestHeader(method, set string) {
 // чтобы пользователь видел прогресс, а не ждал минуты в тишине.
 // У неудачного узла в третьей колонке показывается причина.
 func PrintSpeedNode(n SpeedNode) {
+	if !n.Failed && n.Up.Streams > 0 {
+		defer ui.Note("Up   " + n.Up.detail())
+		defer ui.Note("Down " + n.Down.detail())
+	}
 	defer ui.Note(n.Details())
 	if ui.Width < 70 {
 		ui.Line(ui.Bold(n.Name))
@@ -418,17 +433,18 @@ func blockLabel(status string) string {
 func PrintNetwork(n *NetDiag) {
 	if len(n.Latency) > 0 {
 		w := []int{22, 16, 14, 18}
-		ui.Row(w, ui.Bold("Anchor"), ui.Bold("RTT"), ui.Bold("Method"), ui.Bold("Loss"))
+		ui.Row(w, ui.Bold("Anchor"), ui.Bold("Median RTT"), ui.Bold("Method"), ui.Bold("Loss"))
 		for _, l := range n.Latency {
 			if l.Err != "" {
 				ui.Row(w, ui.Purple(l.Name), ui.Red("unreachable"), ui.Dim(l.Method), ui.Dim(Truncate(l.Err, 17)))
 				continue
 			}
-			loss := ""
+			loss := "0% loss"
 			if l.LossPc > 0 {
 				loss = ui.Yellow(fmt.Sprintf("%.0f%% loss", l.LossPc))
 			}
 			ui.Row(w, ui.Purple(l.Name), ui.Cyan(Latency(l.RTTMs)), ui.Dim(l.Method), loss)
+			ui.Note(ui.Spark(l.Samples) + "  " + l.stats())
 		}
 	}
 	if len(n.Ports) > 0 {
@@ -672,10 +688,10 @@ func PrintSummary(r *Report) {
 	ui.Blank()
 	ui.Header("Summary")
 	ui.Line(fmt.Sprintf(" %d started · %d failed · %d skipped", len(r.Tests), len(r.Failures), len(r.Skipped)))
-	if c := r.CPU; c != nil {
+	if c := r.CPU; c != nil && c.Score.Single > 0 {
 		ui.KV("CPU 1 / all", fmt.Sprintf("%.0f / %.0f pts", c.Score.Single, c.Score.Multi))
 	}
-	if m := r.Memory; m != nil {
+	if m := r.Memory; m != nil && m.CopyGBs > 0 {
 		peak := max(m.WriteGBs, m.ReadGBs, m.CopyGBs)
 		for i, v := range []float64{m.ReadGBs, m.WriteGBs, m.CopyGBs} {
 			ui.Line(fmt.Sprintf(" RAM %-5s ", []string{"read", "write", "copy"}[i]) + ui.Bar(v, peak) + fmt.Sprintf(" %.2f GiB/s", v))

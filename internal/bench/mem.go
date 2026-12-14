@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/mem"
@@ -44,12 +45,12 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 	if size == 0 {
 		return nil, fmt.Errorf("%w: insufficient memory or unknown limit", report.ErrSkipped)
 	}
-	res := &report.MemBench{BufferBytes: size}
+	res := &report.MemBench{BufferBytes: size, CacheBytes: cacheBytes()}
 	words := int(size / 8)
 
 	status("memory: sequential write")
 	src := make([]uint64, words)
-	res.WriteGBs = best(3, func() float64 {
+	res.WriteGBs, res.WriteSpread = sampleMemory(ctx, func() float64 {
 		start := time.Now()
 		for i := range src {
 			src[i] = uint64(i)
@@ -61,7 +62,7 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 	}
 
 	status("memory: sequential read")
-	res.ReadGBs = best(3, func() float64 {
+	res.ReadGBs, res.ReadSpread = sampleMemory(ctx, func() float64 {
 		var sum uint64
 		start := time.Now()
 		for _, v := range src {
@@ -72,9 +73,12 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 		return gbps(size, d)
 	})
 
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
 	status("memory: copy")
 	dst := make([]uint64, words)
-	res.CopyGBs = best(3, func() float64 {
+	res.CopyGBs, res.CopySpread = sampleMemory(ctx, func() float64 {
 		start := time.Now()
 		copy(dst, src)
 		return gbps(size, time.Since(start))
@@ -96,8 +100,10 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 	debug.FreeOSMemory()
 
 	status("memory: random access latency")
-	res.LatencyNs = pointerChase(chaseSize(available))
-	return res, nil
+	n := chaseSize(available)
+	res.ChaseBytes = n * 4
+	res.LatencyNs = pointerChase(ctx, n, chaseSteps)
+	return res, ctx.Err()
 }
 
 // availableRAM — сколько памяти можно занять, не уходя в своп.
@@ -128,7 +134,7 @@ func chaseSize(available uint64) int {
 // результат обязан куда-то записываться.
 var sink uint64
 
-// gbps переводит «столько-то байт за столько-то времени» в ГБ/с.
+// gbps переводит «столько-то байт за столько-то времени» в ГиБ/с.
 func gbps(bytes uint64, d time.Duration) float64 {
 	if d <= 0 {
 		return 0
@@ -136,16 +142,19 @@ func gbps(bytes uint64, d time.Duration) float64 {
 	return float64(bytes) / (1 << 30) / d.Seconds()
 }
 
-// best берёт лучший из n прогонов. Лучший, а не средний: первый проход по
-// свежевыделенному буферу оплачивает page faults, и его результат занижен.
-func best(n int, f func() float64) float64 {
-	out := 0.0
-	for i := 0; i < n; i++ {
-		if v := f(); v > out {
-			out = v
-		}
+func sampleMemory(ctx context.Context, f func() float64) (float64, float64) {
+	if ctx.Err() != nil {
+		return 0, 0
 	}
-	return out
+	f() // fault in pages
+	var v [3]float64
+	for i := range v {
+		if ctx.Err() != nil {
+			return 0, 0
+		}
+		v[i] = f()
+	}
+	return median(v[:]), slices.Max(v[:]) - slices.Min(v[:])
 }
 
 // pointerChase проходит по одному длинному циклу из n слотов: каждый
@@ -156,26 +165,34 @@ func best(n int, f func() float64) float64 {
 // Цикл строится алгоритмом Саттоло — его перестановка гарантированно состоит
 // ровно из одного цикла. Это позволяет обойтись единственным массивом:
 // rand.Perm потребовал бы второй такой же и удвоил расход памяти.
-func pointerChase(n int) float64 {
+func pointerChase(ctx context.Context, n, steps int) float64 {
 	if n < 2 {
 		return 0
 	}
 	next := make([]uint32, n)
 	for i := range next {
+		if i%65536 == 0 && ctx.Err() != nil {
+			return 0
+		}
 		next[i] = uint32(i)
 	}
 	for i := n - 1; i > 0; i-- {
+		if i%65536 == 0 && ctx.Err() != nil {
+			return 0
+		}
 		j := rand.IntN(i) // строго меньше i — это Саттоло, а не Фишер-Йетс
 		next[i], next[j] = next[j], next[i]
 	}
 
-	steps := chaseSteps
 	if steps < n {
 		steps = n
 	}
 	p := uint32(0)
 	start := time.Now()
 	for i := 0; i < steps; i++ {
+		if i%65536 == 0 && ctx.Err() != nil {
+			return 0
+		}
 		p = next[p]
 	}
 	elapsed := time.Since(start)

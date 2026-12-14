@@ -37,11 +37,17 @@ const (
 	randomWrites    = 1500      // сколько таких записей выполняем
 )
 
+type DiskOptions struct {
+	Runs                         int
+	Read, RandomRead, SkipRandom bool
+}
+
 // Disk оставляет резерв minFreeSpace и сохраняет результаты завершённых прогонов.
-func Disk(ctx context.Context, path string, size uint64, runs int, status func(string, ...any)) (*report.DiskIO, error) {
+func Disk(ctx context.Context, path string, size uint64, opts DiskOptions, status func(string, ...any)) (*report.DiskIO, error) {
 	if path == "" {
 		path = defaultDiskPath()
 	}
+	runs := opts.Runs
 	if runs <= 0 {
 		runs = 3
 	}
@@ -82,7 +88,7 @@ func Disk(ctx context.Context, path string, size uint64, runs int, status func(s
 			return res, err
 		}
 		status("disk: sequential write run %d/%d (%s)", i+1, runs, report.HumanBytes(res.TestSize))
-		mbs, err := sequentialWrite(ctx, absolute, buf, res.TestSize)
+		mbs, err := sequentialWrite(ctx, absolute, buf, res, opts.Read && i == runs-1)
 		if err != nil {
 			return res, err
 		}
@@ -91,9 +97,13 @@ func Disk(ctx context.Context, path string, size uint64, runs int, status func(s
 		res.Median = median(res.Runs)
 		res.Spread = slices.Max(res.Runs) - slices.Min(res.Runs)
 	}
+	if opts.SkipRandom {
+		res.Sync = "fsync per run"
+		return res, nil
+	}
 	status("disk: 4K random write")
 	if err = check(randomFileSize, false); err == nil {
-		res.RandWrIOPS, err = randomWrite(ctx, absolute)
+		err = randomIO(ctx, absolute, res, opts.RandomRead)
 	}
 	if err != nil {
 		return res, fmt.Errorf("random write: %w", err)
@@ -115,13 +125,30 @@ func removeTemp(f *os.File) error {
 	return errors.Join(f.Close(), os.Remove(f.Name()))
 }
 
-func sequentialWrite(ctx context.Context, dir string, block []byte, total uint64) (speed float64, err error) {
+func sequentialWrite(ctx context.Context, dir string, block []byte, res *report.DiskIO, read bool) (speed float64, err error) {
 	f, err := os.CreateTemp(dir, ".serverok-io-*")
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, removeTemp(f)) }()
-	return writeBlocks(ctx, f, block, total)
+	speed, err = writeBlocks(ctx, f, block, res.TestSize)
+	if err != nil || !read {
+		return speed, err
+	}
+	res.CacheMode = "buffered, warm page cache"
+	start := time.Now()
+	for pos := uint64(0); pos < res.TestSize; {
+		if err := ctx.Err(); err != nil {
+			return speed, err
+		}
+		n, e := f.ReadAt(block[:min(res.TestSize-pos, uint64(len(block)))], int64(pos))
+		if e != nil {
+			return speed, fmt.Errorf("read: %w", e)
+		}
+		pos += uint64(n)
+	}
+	res.ReadMiB = float64(res.TestSize) / (1 << 20) / max(1e-9, time.Since(start).Seconds())
+	return speed, nil
 }
 
 func writeBlocks(ctx context.Context, f *os.File, block []byte, total uint64) (float64, error) {
@@ -151,14 +178,14 @@ func writeBlocks(ctx context.Context, f *os.File, block []byte, total uint64) (f
 	return float64(total) / (1 << 20) / elapsed.Seconds(), nil
 }
 
-func randomWrite(ctx context.Context, dir string) (iops float64, err error) {
+func randomIO(ctx context.Context, dir string, res *report.DiskIO, read bool) (err error) {
 	f, err := os.CreateTemp(dir, ".serverok-rnd-*")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { err = errors.Join(err, removeTemp(f)) }()
 	if err := f.Truncate(randomFileSize); err != nil {
-		return 0, err
+		return err
 	}
 	data := make([]byte, randomBlock*randomWrites)
 	crand.Read(data)
@@ -166,25 +193,49 @@ func randomWrite(ctx context.Context, dir string) (iops float64, err error) {
 	for i := range offsets {
 		offsets[i] = int64(rand.IntN(randomFileSize/randomBlock)) * randomBlock
 	}
-	start := time.Now()
-	for i, off := range offsets {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		if _, err := f.WriteAt(data[i*randomBlock:(i+1)*randomBlock], off); err != nil {
-			return 0, err
-		}
-		if i%32 == 31 || i == len(offsets)-1 {
-			if err := f.Sync(); err != nil {
-				return 0, err
+	var latency [randomWrites]float64
+	for pass := 0; pass < 2; pass++ {
+		start := time.Now()
+		for i, off := range offsets {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			op := time.Now()
+			if pass == 0 {
+				if _, err := f.WriteAt(data[i*randomBlock:(i+1)*randomBlock], off); err != nil {
+					return err
+				}
+				if i%32 == 31 || i == len(offsets)-1 {
+					if err := f.Sync(); err != nil {
+						return err
+					}
+				}
+			} else {
+				if _, err := f.ReadAt(data[:randomBlock], off); err != nil {
+					return err
+				}
+			}
+			latency[i] = float64(time.Since(op)) / float64(time.Microsecond)
+		}
+		elapsed := time.Since(start).Seconds()
+		if elapsed <= 0 {
+			return fmt.Errorf("timer resolution too low")
+		}
+		iops := float64(randomWrites) / elapsed
+		slices.Sort(latency[:])
+		p50, p95 := median(latency[:]), latency[(randomWrites*95+99)/100-1]
+		if pass == 0 {
+			res.RandWrIOPS, res.WriteP50, res.WriteP95 = iops, p50, p95
+			if !read {
+				return nil
+			}
+			res.CacheMode = "buffered, warm page cache"
+			rand.Shuffle(len(offsets), func(i, j int) { offsets[i], offsets[j] = offsets[j], offsets[i] })
+		} else {
+			res.RandReadIOPS, res.ReadP50, res.ReadP95 = iops, p50, p95
 		}
 	}
-	elapsed := time.Since(start).Seconds()
-	if elapsed <= 0 {
-		return 0, fmt.Errorf("timer resolution too low")
-	}
-	return float64(randomWrites) / elapsed, nil
+	return nil
 }
 
 // defaultDiskPath выбирает каталог для теста: текущий, если в него можно

@@ -108,6 +108,11 @@ type System struct {
 // CPUBench — результат бенчмарка процессора: четыре нагрузки, каждая в
 // однопоточном и многопоточном режиме, плюс сводный балл.
 type CPUBench struct {
+	Version    string   `json:"score_version"`
+	Quota      float64  `json:"cpu_quota,omitempty"`
+	Steal      *float64 `json:"steal_percent,omitempty"`
+	Efficiency float64  `json:"efficiency_percent"`
+
 	Threads   int          `json:"threads"`
 	Workloads []CPUResult  `json:"workloads"`
 	Score     CPUScorePair `json:"score"`
@@ -134,6 +139,12 @@ type CPUScorePair struct {
 
 // MemBench — пропускная способность памяти и задержка случайного доступа.
 type MemBench struct {
+	ReadSpread  float64 `json:"read_spread_gib_s"`
+	WriteSpread float64 `json:"write_spread_gib_s"`
+	CopySpread  float64 `json:"copy_spread_gib_s"`
+	CacheBytes  uint64  `json:"cache_bytes,omitempty"`
+	ChaseBytes  int     `json:"chase_bytes"`
+
 	BufferBytes uint64  `json:"buffer_bytes"`
 	WriteGBs    float64 `json:"write_gbs"`
 	ReadGBs     float64 `json:"read_gbs"`
@@ -144,6 +155,14 @@ type MemBench struct {
 // DiskIO — результаты дисковых замеров: три последовательные записи (как в
 // bench.sh), их среднее и, если получилось измерить, 4K random write IOPS.
 type DiskIO struct {
+	ReadMiB      float64 `json:"read_mib_s,omitempty"`
+	RandReadIOPS float64 `json:"random_read_iops,omitempty"`
+	WriteP50     float64 `json:"random_write_p50_us,omitempty"`
+	WriteP95     float64 `json:"random_write_p95_us,omitempty"`
+	ReadP50      float64 `json:"random_read_p50_us,omitempty"`
+	ReadP95      float64 `json:"random_read_p95_us,omitempty"`
+	CacheMode    string  `json:"cache_mode,omitempty"`
+
 	Filesystem  string    `json:"filesystem"`
 	Sync        string    `json:"sync"`
 	Median      float64   `json:"median_mib_s"`
@@ -176,6 +195,9 @@ type Speedtest struct {
 // SpeedNode — результат по одному узлу. Failed=true означает, что ни один
 // из живых серверов города не отдал корректных цифр; причина — в Err.
 type SpeedNode struct {
+	Up   TransferStats `json:"upload_stats"`
+	Down TransferStats `json:"download_stats"`
+
 	Requested   string  `json:"requested,omitempty"`
 	UploadBytes int64   `json:"upload_bytes"`
 	DownBytes   int64   `json:"download_bytes"`
@@ -329,6 +351,12 @@ type NetDiag struct {
 // LatencyResult — задержка до одного якоря. Method фиксирует, чем реально
 // померили (icmp, icmp-raw или tcp:443), — без этого цифры несопоставимы.
 type LatencyResult struct {
+	DNSMs    float64   `json:"dns_ms"`
+	MinMs    float64   `json:"min_ms"`
+	MaxMs    float64   `json:"max_ms"`
+	JitterMs float64   `json:"jitter_ms"`
+	Samples  []float64 `json:"samples_ms,omitempty"`
+
 	Name   string  `json:"name"`
 	Host   string  `json:"host"`
 	RTTMs  float64 `json:"rtt_ms"`
@@ -452,3 +480,11 @@ type DomainDNS struct {
 }
 
 var ErrSkipped = errors.New("skipped")
+
+type TransferStats struct {
+	Streams   int       `json:"streams"`
+	Intervals []float64 `json:"interval_mbps,omitempty"`
+	Variation *float64  `json:"variation_percent,omitempty"`
+	IdleMs    float64   `json:"tcp_idle_ms,omitempty"`
+	LoadedMs  float64   `json:"tcp_loaded_ms,omitempty"`
+}

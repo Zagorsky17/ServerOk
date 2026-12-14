@@ -13,6 +13,7 @@ import (
 	"github.com/showwin/speedtest-go/speedtest"
 
 	"github.com/Zagorsky17/ServerOk/internal/netutil"
+	"github.com/Zagorsky17/ServerOk/internal/report"
 )
 
 // speedookla_test.go — то, что ломалось в замере против speedtest.net:
@@ -200,5 +201,30 @@ func TestServerSelection(t *testing.T) {
 	}
 	if PayloadLimit("cf", "full", 0) != 450<<20 || PayloadLimit("ookla", "fast", 0) != 3456<<20 || PayloadLimit("ookla", "fast", 5) != 5 {
 		t.Fatal("payload")
+	}
+}
+
+func TestWindowStats(t *testing.T) {
+	if streamCount(8, 3<<20, 100) != 2 || streamCount(8, 100<<20, 5) != 4 || streamCount(8, 100<<20, 90) != 8 {
+		t.Fatal("streams")
+	}
+	if variation(nil) != nil || *variation([]float64{1, 3}) != 50 {
+		t.Fatal("variation")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	var stats report.TransferStats
+	rate, err := measureWindow(t.Context(), window{target: srv.URL, stats: &stats, streams: 2, budget: 128 << 20, length: 1400 * time.Millisecond, warmup: time.Millisecond}, func(ctx context.Context, m *atomic.Int64, left int64) (int64, error) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+		n := min(left, 65536)
+		m.Add(n)
+		return n, nil
+	})
+	if err != nil || rate <= 0 || stats.Variation == nil || stats.LoadedMs <= 0 || stats.IdleMs <= 0 {
+		t.Fatal(rate, err, stats)
 	}
 }

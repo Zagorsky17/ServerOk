@@ -48,3 +48,63 @@ func memoryLimit(root string, available uint64, data string) uint64 {
 	}
 	return available
 }
+
+func cpuQuota() float64 {
+	b, _ := os.ReadFile("/proc/self/cgroup")
+	return readQuota("/sys/fs/cgroup", string(b))
+}
+
+func readQuota(root, data string) float64 {
+	var quota float64
+	for _, line := range strings.Split(data, "\n") {
+		p := strings.SplitN(line, ":", 3)
+		if len(p) != 3 {
+			continue
+		}
+		base := root
+		if p[1] != "" {
+			if !strings.Contains(","+p[1]+",", ",cpu,") {
+				continue
+			}
+			base = filepath.Join(root, "cpu")
+			if _, err := os.Stat(base); err != nil {
+				base = filepath.Join(root, "cpu,cpuacct")
+			}
+		}
+		for dir := filepath.Join(base, filepath.Clean("/"+p[2])); ; dir = filepath.Dir(dir) {
+			read := func(name string) string {
+				b, _ := os.ReadFile(filepath.Join(dir, name))
+				return strings.TrimSpace(string(b))
+			}
+			val := read("cpu.max")
+			if p[1] != "" {
+				val = read("cpu.cfs_quota_us") + " " + read("cpu.cfs_period_us")
+			}
+			if fields := strings.Fields(val); len(fields) == 2 {
+				q, _ := strconv.ParseInt(fields[0], 10, 64)
+				period, _ := strconv.ParseInt(fields[1], 10, 64)
+				if q > 0 && period > 0 {
+					v := float64(q) / float64(period)
+					if quota == 0 || v < quota {
+						quota = v
+					}
+				}
+			}
+			if dir == base {
+				break
+			}
+		}
+	}
+	return quota
+}
+
+func cacheBytes() uint64 {
+	files, _ := filepath.Glob("/sys/devices/system/cpu/cpu0/cache/index*/size")
+	var size uint64
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		n, _ := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(string(b)), "K"), 10, 64)
+		size = max(size, n<<10)
+	}
+	return size
+}

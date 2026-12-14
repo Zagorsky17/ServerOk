@@ -50,11 +50,8 @@ func buildRegistry() *runner.Registry {
 			ID: "cpu", Title: "CPU Benchmark", Order: 20,
 			Run: func(c *runner.Context) error {
 				res, err := bench.CPU(c, c.Opts.CPUSecs, c.Status)
-				if err != nil {
-					return err
-				}
 				c.Rep.CPU = res
-				return nil
+				return err
 			},
 			Print: func(r *report.Report) { report.PrintCPU(r.CPU) },
 		},
@@ -62,18 +59,15 @@ func buildRegistry() *runner.Registry {
 			ID: "memory", Title: "Memory Benchmark", Order: 30,
 			Run: func(c *runner.Context) error {
 				res, err := bench.Memory(c, c.Status)
-				if err != nil {
-					return err
-				}
 				c.Rep.Memory = res
-				return nil
+				return err
 			},
 			Print: func(r *report.Report) { report.PrintMemory(r.Memory) },
 		},
 		runner.Test{
 			ID: "disk", Title: "Disk I/O Speed", Order: 40,
 			Run: func(c *runner.Context) error {
-				res, err := bench.Disk(c, c.Opts.DiskPath, c.Opts.DiskSize, 3, c.Status)
+				res, err := bench.Disk(c, c.Opts.DiskPath, c.Opts.DiskSize, bench.DiskOptions{Runs: 3, Read: true, RandomRead: true}, c.Status)
 				c.Rep.Disk = res
 				if err != nil && !c.Opts.Quiet && res != nil && len(res.Runs) > 0 {
 					c.ClearStatus()

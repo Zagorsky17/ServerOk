@@ -53,3 +53,9 @@ func TestProgress(t *testing.T) {
 		t.Fatal(b.String())
 	}
 }
+
+func TestSpark(t *testing.T) {
+	if Spark([]float64{0, 3, 7}) != "▁▄█" || Spark(nil) != "-" {
+		t.Fatal("spark")
+	}
+}

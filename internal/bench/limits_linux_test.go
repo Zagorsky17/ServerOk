@@ -16,3 +16,13 @@ func TestMemoryLimit(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestQuota(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/cpu.max", []byte("50000 100000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if q := readQuota(dir, "0::/child"); q != 0.5 {
+		t.Fatal(q)
+	}
+}
