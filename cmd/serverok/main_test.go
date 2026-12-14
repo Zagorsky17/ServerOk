@@ -146,3 +146,10 @@ func TestWhoisWithoutDomain(t *testing.T) {
 		t.Error("the report must stay empty")
 	}
 }
+
+func TestDistinctReports(t *testing.T) {
+	dir := t.TempDir()
+	if checkOutputs(dir+"/a", dir+"/./a") == nil || checkOutputs(dir+"/a", dir+"/b") != nil {
+		t.Fatal("destination check")
+	}
+}

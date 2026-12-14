@@ -126,6 +126,16 @@ func buildRegistry() *runner.Registry {
 				if info.IPv4 == nil && info.IPv6 == nil {
 					return fmt.Errorf("cannot determine public IP: %w", err4)
 				}
+				for _, item := range []struct {
+					g *report.Geo
+					f netutil.Family
+				}{{info.IPv4, netutil.IPv4}, {info.IPv6, netutil.IPv6}} {
+					if item.g != nil {
+						if err := ipinfo.VerifyGeo(c, item.g, item.f); err != nil {
+							c.Rep.AddFailure("IP verification", err.Error())
+						}
+					}
+				}
 				target := info.IPv4
 				if target == nil {
 					target = info.IPv6

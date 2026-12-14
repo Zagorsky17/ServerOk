@@ -120,7 +120,7 @@ func PrintCPU(c *CPUBench) {
 			ui.Cyan(fmt.Sprintf("%.2f %s", r.Multi, r.Unit)))
 	}
 	ui.Row(w,
-		ui.Bold(ui.White("Score")),
+		ui.Bold("Score"),
 		ui.Green(fmt.Sprintf("%.0f pts", c.Score.Single)),
 		ui.Green(fmt.Sprintf("%.0f pts", c.Score.Multi)))
 	ui.KV("Threads used", fmt.Sprintf("%d (scaling x%.2f)", c.Threads, c.Score.Scaling))
