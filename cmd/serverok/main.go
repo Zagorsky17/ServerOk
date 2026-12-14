@@ -58,9 +58,10 @@ type runConfig struct {
 
 func main() {
 	var (
+		profile   = flag.String("profile", "", "quick, standard or full test profile")
 		all       = flag.Bool("all", false, "run every test without showing the menu")
 		testList  = flag.String("test", "", "comma-separated tests to run (see -list)")
-		nodes     = flag.String("nodes", "default", "speedtest node sets: fast, default, full, us, eu, asia (combinable: -nodes eu,asia) or server IDs")
+		nodes     = flag.String("nodes", "default", "speedtest node sets: nearest, fast, default, full, us, eu, asia (combinable: -nodes eu,asia) or server IDs")
 		speedWith = flag.String("speed-method", "ookla", "how to measure speed: ookla (speedtest.net servers) or cloudflare (nearest edge)")
 		traffic   = flag.String("traffic-limit", "", "maximum speed test payload per run (e.g. 512M)")
 		diskSize  = flag.String("disk-size", "1G", "disk test size, e.g. 512M or 2G")
@@ -171,41 +172,49 @@ func main() {
 
 	// flag.Visit обходит только те флаги, что пользователь действительно
 	// написал в командной строке, — значения по умолчанию сюда не попадают.
-	speedFlagsSet, testSet := false, false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "test" {
-			testSet = true
+	explicit := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	testSet := explicit["test"]
+	speedFlagsSet := explicit["nodes"] || explicit["speed-method"]
+	if explicit["profile"] {
+		ids, err := applyProfile(&cfg.opts, strings.ToLower(strings.TrimSpace(*profile)), explicit)
+		if err != nil {
+			fail(err)
 		}
-		if f.Name == "nodes" || f.Name == "speed-method" {
-			speedFlagsSet = true
+		if !testSet && !*all {
+			*testList = strings.Join(ids, ",")
 		}
-	})
-
+	}
 	if testSet && len(splitList(*testList)) == 0 {
 		fail(fmt.Errorf("empty -test selection"))
 	}
 	var in *os.File
-	if !testSet && !*all {
+	if !testSet && !*all && !explicit["profile"] {
 		if *quiet || *share {
-			fail(fmt.Errorf("-quiet and -share require -all or -test"))
+			fail(fmt.Errorf("-quiet and -share require -profile, -all or -test"))
 		}
 		var interactive bool
 		in, interactive = ui.Input()
 		if !interactive {
-			fail(fmt.Errorf("no terminal: select -test or -all, or use ssh -t for the menu"))
+			fail(fmt.Errorf("no terminal: select -profile, -test or -all, or use ssh -t for the menu"))
 		}
 	}
-	if testSet || *all {
+	if testSet || *all || explicit["profile"] {
 		sel := selectByFlags(registry, *testList)
 		// «Прогнать всё» без -domain: спрашивать домен негде (терминала может
 		// не быть вовсе), а тест без домена только добавил бы в отчёт строку
 		// неудачи. Явный «-test whois» — другое дело: там пользователь сам
 		// назвал тест и должен увидеть, чего не хватает.
-		if *testList == "" && lookupDomain == "" {
+		if !testSet && lookupDomain == "" {
 			sel = without(sel, "whois")
 		}
 		if len(sel) == 0 || (includes(sel, "whois") && lookupDomain == "") {
 			fail(fmt.Errorf("select tests and supply -domain for whois"))
+		}
+		if includes(sel, "speedtest") {
+			if err := netcheck.ValidateTraffic(cfg.opts.SpeedMethod, cfg.opts.Nodes, cfg.opts.TrafficLimit); err != nil {
+				fail(err)
+			}
 		}
 		os.Exit(runTests(sel, cfg))
 	}
@@ -224,20 +233,34 @@ func main() {
 		if !ok {
 			return
 		}
+		run := cfg
+		run.menu = true
+		if len(ids) == 1 && (ids[0] == "quick" || ids[0] == "standard" || ids[0] == "full") {
+			ids, err = applyProfile(&run.opts, ids[0], explicit)
+			if err != nil {
+				ui.Warn(err.Error())
+				continue
+			}
+		}
 		sel, err := registry.Select(ids)
 		if err != nil {
 			// Опечатка в выборе не повод завершать работу — спрашиваем снова.
 			ui.Warn(err.Error())
 			continue
 		}
-		run := cfg
-		run.menu = true
+
 		// Способ замера и регион спрашиваются, только если пользователь не
 		// задал их флагами: явный флаг всегда сильнее подменю. Вопрос задаётся
 		// на каждой итерации меню — один и тот же сервер часто хочется
 		// померить сначала до Европы, потом до Азии.
-		if includes(sel, "speedtest") && !speedFlagsSet {
+		if includes(sel, "speedtest") && !speedFlagsSet && run.opts.Profile == "" {
 			run.opts.SpeedMethod, run.opts.Nodes = askSpeedProfile(in)
+		}
+		if includes(sel, "speedtest") {
+			if err := netcheck.ValidateTraffic(run.opts.SpeedMethod, run.opts.Nodes, run.opts.TrafficLimit); err != nil {
+				ui.Warn(err.Error())
+				continue
+			}
 		}
 		// Домен спрашивается тут же, до прогона: тест whois — единственный,
 		// которому нужны данные от пользователя. Отказ (пустой ввод) убирает
@@ -359,10 +382,13 @@ func runTests(sel []runner.Test, c runConfig) int {
 	}
 
 	// С этого момента начинается собственно прогон.
-	rep := &report.Report{Version: version, Generated: time.Now()}
+	rep := &report.Report{Profile: c.opts.Profile, Version: version, Generated: time.Now()}
 	start := time.Now()
 	if !c.quiet && !c.menu {
 		report.Banner(version)
+	}
+	if c.opts.Profile != "" && !c.quiet {
+		ui.KV("Profile", c.opts.Profile)
 	}
 	runner.Run(ctx, sel, rep, c.opts)
 	rep.Duration = time.Since(start).Round(time.Second).String()
@@ -467,7 +493,7 @@ Usage:
 
   With no flags and a terminal attached it shows the test menu and keeps
   returning to it after every run; it exits when you pick 0 or press Ctrl+C.
-  Without a terminal, choose -test or -all explicitly.
+  Without a terminal, choose -profile, -test or -all explicitly.
 
   Picking the speedtest from the menu asks how and where to measure —
   worldwide, one region (Europe / North America / Asia), or Cloudflare's
@@ -479,6 +505,7 @@ Usage:
 
 Examples:
   serverok                        # interactive menu
+  serverok -profile quick         # short run with one nearby node
   serverok -all                   # run everything
   serverok -test cpu,disk,ip      # pick tests
   serverok -all -nodes fast       # quick speedtest set
@@ -525,4 +552,38 @@ func checkOutputs(a, b string) error {
 		return fmt.Errorf("-json and -md need different files")
 	}
 	return nil
+}
+
+func applyProfile(o *runner.Options, name string, explicit map[string]bool) ([]string, error) {
+	ids := []string{"system", "cpu", "memory", "disk", "speedtest", "ip", "network"}
+	nodes, seconds, size, limit := "fast", 2.5, uint64(1<<30), int64(1<<30)
+	switch name {
+	case "quick":
+		nodes, seconds, size, limit = "nearest", 0.5, 128<<20, 128<<20
+	case "standard", "full":
+		ids = append(ids, "blacklist", "unblock", "blocking")
+		if name == "full" {
+			nodes, limit = "full", 0
+		}
+	default:
+		return nil, fmt.Errorf("unknown profile, choose quick, standard or full")
+	}
+	if o.Domain != "" {
+		ids = append(ids, "whois")
+	}
+	o.Profile = name
+	o.TraceRequested = explicit["trace-hops"]
+	if !explicit["nodes"] {
+		o.Nodes = nodes
+	}
+	if !explicit["cpu-time"] {
+		o.CPUSecs = seconds
+	}
+	if !explicit["disk-size"] {
+		o.DiskSize = size
+	}
+	if !explicit["traffic-limit"] {
+		o.TrafficLimit = limit
+	}
+	return ids, nil
 }

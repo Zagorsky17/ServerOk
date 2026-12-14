@@ -73,16 +73,20 @@ var anchors = []Anchor{
 // Точки опрашиваются параллельно (не более четырёх сразу), чтобы прогон не
 // растянулся на минуты; результат сортируется по возрастанию задержки, а
 // недоступные точки уходят в конец списка.
-func Latency(ctx context.Context, status func(string, ...any)) []report.LatencyResult {
+func Latency(ctx context.Context, quick bool, status func(string, ...any)) []report.LatencyResult {
+	targets := anchors
+	if quick {
+		targets = []Anchor{anchors[0], anchors[3], anchors[7]}
+	}
 	method := probeMethod()
-	results := make([]report.LatencyResult, len(anchors))
+	results := make([]report.LatencyResult, len(targets))
 
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	done := 0
 
-	for i, a := range anchors {
+	for i, a := range targets {
 		wg.Add(1)
 		go func(i int, a Anchor) {
 			defer wg.Done()
@@ -95,7 +99,7 @@ func Latency(ctx context.Context, status func(string, ...any)) []report.LatencyR
 
 			mu.Lock()
 			done++
-			status("latency: %d/%d anchors probed", done, len(anchors))
+			status("latency: %d/%d anchors probed", done, len(targets))
 			mu.Unlock()
 		}(i, a)
 	}

@@ -172,3 +172,38 @@ func TestExitCodes(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestProfileSelection(t *testing.T) {
+	for _, p := range []struct {
+		name, nodes            string
+		disk, limit            uint64
+		tests, runs            int
+		randomRead, read, skip bool
+	}{
+		{"quick", "nearest", 128 << 20, 128 << 20, 7, 1, false, false, true},
+		{"standard", "fast", 1 << 30, 1 << 30, 10, 1, false, true, false},
+		{"full", "full", 1 << 30, 0, 10, 3, true, true, false},
+	} {
+		var o runner.Options
+		ids, err := applyProfile(&o, p.name, nil)
+		sel, e := buildRegistry().Select(ids)
+		d := diskOptions(o.Profile)
+		if err != nil || e != nil || len(sel) != p.tests || o.Nodes != p.nodes || o.DiskSize != p.disk || uint64(o.TrafficLimit) != p.limit || d.Runs != p.runs || d.RandomRead != p.randomRead || d.Read != p.read || d.SkipRandom != p.skip {
+			t.Fatal(p, ids, o, d, err, e)
+		}
+		if includes(sel, "whois") || !includes(sel, "ip") || !includes(sel, "network") {
+			t.Fatal(ids)
+		}
+	}
+	o := runner.Options{Domain: "example.com", DiskSize: 7, CPUSecs: 9, TrafficLimit: 42 << 20, Nodes: "us", SpeedMethod: "cloudflare"}
+	ids, err := applyProfile(&o, "quick", map[string]bool{"disk-size": true, "cpu-time": true, "nodes": true, "traffic-limit": true, "trace-hops": true})
+	if err != nil || o.Nodes != "us" || o.CPUSecs != 9 || o.DiskSize != 7 || o.TrafficLimit != 42<<20 || !o.TraceRequested || ids[len(ids)-1] != "whois" {
+		t.Fatal(o, ids, err)
+	}
+	if _, err := applyProfile(&o, "custom", nil); err == nil {
+		t.Fatal("bad profile")
+	}
+	if netcheck.ValidateTraffic("ookla", "fast", 8<<20) == nil || netcheck.ValidateTraffic("ookla", "fast", 9<<20) != nil || netcheck.ValidateTraffic("cloudflare", "full", 3<<20) != nil {
+		t.Fatal("traffic validation")
+	}
+}

@@ -58,7 +58,7 @@ func buildRegistry() *runner.Registry {
 		runner.Test{
 			ID: "memory", Title: "Memory Benchmark", Order: 30,
 			Run: func(c *runner.Context) error {
-				res, err := bench.Memory(c, c.Status)
+				res, err := bench.Memory(c, c.Opts.Profile == "quick", c.Status)
 				c.Rep.Memory = res
 				return err
 			},
@@ -67,7 +67,7 @@ func buildRegistry() *runner.Registry {
 		runner.Test{
 			ID: "disk", Title: "Disk I/O Speed", Order: 40,
 			Run: func(c *runner.Context) error {
-				res, err := bench.Disk(c, c.Opts.DiskPath, c.Opts.DiskSize, bench.DiskOptions{Runs: 3, Read: true, RandomRead: true}, c.Status)
+				res, err := bench.Disk(c, c.Opts.DiskPath, c.Opts.DiskSize, diskOptions(c.Opts.Profile), c.Status)
 				c.Rep.Disk = res
 				if err != nil && !c.Opts.Quiet && res != nil && len(res.Runs) > 0 {
 					c.ClearStatus()
@@ -134,6 +134,10 @@ func buildRegistry() *runner.Registry {
 						}
 					}
 				}
+				if c.Opts.Profile == "quick" {
+					c.Rep.IP = info
+					return nil
+				}
 				target := info.IPv4
 				if target == nil {
 					target = info.IPv6
@@ -194,10 +198,14 @@ func buildRegistry() *runner.Registry {
 			Run: func(c *runner.Context) error {
 				// Порядок подтестов: от дешёвых к дорогим, трассировки в конце.
 				n := &report.NetDiag{}
-				n.Latency = netcheck.Latency(c, c.Status)
-				n.Ports = netcheck.Ports(c, c.Status)
-				n.Stack = netcheck.Stack(c, c.Opts.SkipIPv6, c.Status)
-				n.Traces = netcheck.Traceroute(c, c.Opts.TraceHops, c.Status)
+				n.Latency = netcheck.Latency(c, c.Opts.Profile == "quick", c.Status)
+				if c.Opts.Profile != "quick" {
+					n.Ports = netcheck.Ports(c, c.Status)
+					n.Stack = netcheck.Stack(c, c.Opts.SkipIPv6, c.Status)
+				}
+				if c.Opts.Profile == "" || c.Opts.Profile == "full" || c.Opts.TraceRequested {
+					n.Traces = netcheck.Traceroute(c, c.Opts.TraceHops, c.Status)
+				}
 				c.Rep.Network = n
 				return nil
 			},
@@ -237,4 +245,15 @@ func publicIPv4(c *runner.Context) (string, error) {
 		return "", errors.New("cannot determine public IPv4 address")
 	}
 	return g.IP, nil
+}
+
+func diskOptions(profile string) bench.DiskOptions {
+	switch profile {
+	case "quick":
+		return bench.DiskOptions{Runs: 1, SkipRandom: true}
+	case "standard":
+		return bench.DiskOptions{Runs: 1, Read: true}
+	default:
+		return bench.DiskOptions{Runs: 3, Read: true, RandomRead: true}
+	}
 }
