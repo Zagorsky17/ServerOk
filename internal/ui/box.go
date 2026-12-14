@@ -29,7 +29,24 @@ func write(s string) {
 }
 
 // Line печатает строку целиком.
-func Line(s string) { write(s + "\n") }
+func Line(s string) {
+	s = symbols(s)
+	if visibleLen(s) > Width {
+		s = Strip(s)
+		for {
+			part := prefix(s, Width)
+			if len(part) == len(s) || len(part) == 0 {
+				break
+			}
+			if i := strings.LastIndexByte(part, ' '); i > len(part)/2 {
+				part = part[:i]
+			}
+			write(strings.TrimRight(part, " ") + "\n")
+			s = strings.TrimLeft(s[len(part):], " ")
+		}
+	}
+	write(s + "\n")
+}
 
 // Blank печатает пустую строку-отбивку между секциями.
 func Blank() { write("\n") }
@@ -41,8 +58,9 @@ func Divider() { Line(Yellow(strings.Repeat("-", Width))) }
 // "-------------------- System Information --------------------".
 // Так начинается каждая секция отчёта; заголовок берётся из Title теста.
 func Header(title string) {
-	t := " " + title + " "
-	dashes := Width - len([]rune(t))
+	refreshWidth()
+	t := " " + prefix(symbols(Clean(title)), Width-6) + " "
+	dashes := Width - visibleLen(t)
 	if dashes < 4 {
 		dashes = 4 // очень длинный заголовок: оставляем хотя бы по два тире
 	}
@@ -54,7 +72,7 @@ func Header(title string) {
 // KV печатает выровненную строку «Ключ                : значение».
 // Значение раскрашивается голубым — это основной формат шапки отчёта.
 func KV(key, value string) {
-	pad := keyWidth - len([]rune(key))
+	pad := keyWidth - visibleLen(key)
 	if pad < 0 {
 		pad = 0
 	}
@@ -64,7 +82,7 @@ func KV(key, value string) {
 // KVRaw — то же самое, но значение не перекрашивается: вызывающий уже
 // раскрасил его сам (например, зелёное «✓ Enabled» или красное «✗ Offline»).
 func KVRaw(key, value string) {
-	pad := keyWidth - len([]rune(key))
+	pad := keyWidth - visibleLen(key)
 	if pad < 0 {
 		pad = 0
 	}
@@ -105,9 +123,19 @@ func No(s string) string  { return Red("✗ " + s) }
 func Row(widths []int, cells ...string) {
 	var b strings.Builder
 	for i, c := range cells {
+		if i > 0 && visibleLen(b.String())+visibleLen(c) > Width {
+			Line(strings.TrimRight(b.String(), " "))
+			b.Reset()
+			b.WriteString("  ")
+		}
 		b.WriteString(c)
 		if i < len(cells)-1 { // после последней ячейки добивка не нужна
-			pad := widths[i] - visibleLen(c)
+			pad := 1
+			if i < len(widths) && Width >= 65 {
+				pad = widths[i] - visibleLen(c)
+			} else if Width < 65 {
+				pad = 2
+			}
 			if pad < 1 {
 				pad = 1 // ячейка шире колонки: хотя бы один пробел-разделитель
 			}
@@ -115,4 +143,13 @@ func Row(widths []int, cells ...string) {
 		}
 	}
 	Line(strings.TrimRight(b.String(), " "))
+}
+
+func Bar(value, total float64) string {
+	if total <= 0 {
+		return ""
+	}
+	n := min(20, max(6, Width/5))
+	filled := int(float64(n)*min(1, max(0, value/total)) + 0.5)
+	return Cyan(strings.Repeat("█", filled)) + Dim(strings.Repeat("░", n-filled))
 }

@@ -45,18 +45,15 @@ import (
 // (см. Makefile). В обычной сборке остаётся "dev".
 var version = "dev"
 
-// usageHint печатается в шапке отчёта — так по скопированному на форум
-// выводу видно, чем он получен.
-const usageHint = "bash <(curl -sL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh)"
-
 // runConfig — всё, что нужно одному прогону, кроме списка тестов. Собирается
 // один раз из флагов и переиспользуется на каждой итерации меню.
 type runConfig struct {
-	opts     runner.Options
-	timeout  time.Duration
-	jsonPath string
-	mdPath   string
-	quiet    bool
+	share, menu bool
+	opts        runner.Options
+	timeout     time.Duration
+	jsonPath    string
+	mdPath      string
+	quiet       bool
 }
 
 func main() {
@@ -72,8 +69,10 @@ func main() {
 		cpuTime   = flag.Float64("cpu-time", 2.5, "seconds spent per CPU workload and mode")
 		jsonOut   = flag.String("json", "", "write the report as JSON to this file")
 		mdOut     = flag.String("md", "", "write the report as Markdown to this file")
+		ascii     = flag.Bool("ascii", false, "use ASCII symbols in the terminal")
+		share     = flag.Bool("share", false, "print only anonymous numeric results for an explicit run")
 		noColor   = flag.Bool("no-color", false, "disable ANSI colors")
-		noIPv6    = flag.Bool("no-ipv6", false, "skip all IPv6 lookups")
+		noIPv6    = flag.Bool("no-ipv6", false, "skip IPv6 probes and AAAA checks")
 		quiet     = flag.Bool("quiet", false, "suppress terminal output (use with -json/-md)")
 		timeout   = flag.Duration("timeout", 30*time.Minute, "overall time budget per run")
 		testTmo   = flag.Duration("test-timeout", 20*time.Minute, "per-test time limit")
@@ -97,6 +96,10 @@ func main() {
 	log.SetOutput(io.Discard)
 
 	ui.AutoDetectColor()
+	ui.SetASCII(*ascii || os.Getenv("TERM") == "dumb")
+	if *share && (*jsonOut != "" || *mdOut != "" || *quiet) {
+		fail(fmt.Errorf("-share cannot be combined with -json, -md or -quiet"))
+	}
 	if *noColor {
 		ui.SetColor(false)
 	}
@@ -154,7 +157,7 @@ func main() {
 			SpeedMethod:  method,
 			Nodes:        *nodes,
 			Timeout:      *testTmo,
-			Quiet:        *quiet,
+			Quiet:        *quiet || *share,
 			SkipIPv6:     *noIPv6,
 			CPUSecs:      *cpuTime,
 			TraceHops:    *traceHops,
@@ -163,7 +166,7 @@ func main() {
 		timeout:  *timeout,
 		jsonPath: *jsonOut,
 		mdPath:   *mdOut,
-		quiet:    *quiet,
+		quiet:    *quiet, share: *share,
 	}
 
 	// flag.Visit обходит только те флаги, что пользователь действительно
@@ -183,8 +186,8 @@ func main() {
 	}
 	var in *os.File
 	if !testSet && !*all {
-		if *quiet {
-			fail(fmt.Errorf("-quiet requires -all or -test"))
+		if *quiet || *share {
+			fail(fmt.Errorf("-quiet and -share require -all or -test"))
 		}
 		var interactive bool
 		in, interactive = ui.Input()
@@ -212,7 +215,7 @@ func main() {
 		items = append(items, ui.MenuItem{ID: t.ID, Title: t.Title})
 	}
 	if !*quiet {
-		report.Banner(version, usageHint)
+		report.Banner(version)
 	}
 	// Программа живёт, пока её не остановит сам пользователь: после каждого
 	// прогона возвращаемся в меню, а выходим только по пункту 0 (или Ctrl+C).
@@ -228,6 +231,7 @@ func main() {
 			continue
 		}
 		run := cfg
+		run.menu = true
 		// Способ замера и регион спрашиваются, только если пользователь не
 		// задал их флагами: явный флаг всегда сильнее подменю. Вопрос задаётся
 		// на каждой итерации меню — один и тот же сервер часто хочется
@@ -357,14 +361,17 @@ func runTests(sel []runner.Test, c runConfig) int {
 	// С этого момента начинается собственно прогон.
 	rep := &report.Report{Version: version, Generated: time.Now()}
 	start := time.Now()
-	if !c.quiet {
-		report.Banner(version, usageHint)
+	if !c.quiet && !c.menu {
+		report.Banner(version)
 	}
 	runner.Run(ctx, sel, rep, c.opts)
 	rep.Duration = time.Since(start).Round(time.Second).String()
 
 	if !c.quiet {
-		report.PrintFailures(rep)
+		report.PrintSummary(rep)
+		if !c.share {
+			report.PrintFailures(rep)
+		}
 		ui.Blank()
 		ui.Divider()
 		ui.KV("Finished in", rep.Duration)

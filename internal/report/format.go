@@ -9,27 +9,27 @@ import (
 	"strings"
 )
 
-// HumanBytes печатает размер так же, как bench.sh: "29.9 GB", "512.0 MB".
-// Единицы двоичные (1 KB = 1024 байта) — так их показывают free/df, с
+// HumanBytes печатает размер так же, как bench.sh: "29.9 GiB", "512.0 MiB".
+// Единицы двоичные (1 KiB = 1024 байта) — так их показывают free/df, с
 // которыми пользователь будет сверять шапку отчёта.
 func HumanBytes(b uint64) string {
 	const unit = 1024.0
 	f := float64(b)
 	switch {
 	case b == 0:
-		return "0 KB" // именно "0 KB", а не "0 B" — как в оригинальном bench.sh
+		return "0 KiB" // именно "0 KiB", а не "0 B" — как в оригинальном bench.sh
 	case f < unit*unit:
-		return fmt.Sprintf("%.1f KB", f/unit)
+		return fmt.Sprintf("%.1f KiB", f/unit)
 	case f < unit*unit*unit:
-		return fmt.Sprintf("%.1f MB", f/(unit*unit))
+		return fmt.Sprintf("%.1f MiB", f/(unit*unit))
 	case f < unit*unit*unit*unit:
-		return fmt.Sprintf("%.1f GB", f/(unit*unit*unit))
+		return fmt.Sprintf("%.1f GiB", f/(unit*unit*unit))
 	default:
-		return fmt.Sprintf("%.1f TB", f/(unit*unit*unit*unit))
+		return fmt.Sprintf("%.1f TiB", f/(unit*unit*unit*unit))
 	}
 }
 
-// UsedOf печатает «всего (занято)»: "29.9 GB (2.9 GB Used)".
+// UsedOf печатает «всего (занято)»: "29.9 GiB (2.9 GiB Used)".
 func UsedOf(total, used uint64) string {
 	return fmt.Sprintf("%s (%s Used)", HumanBytes(total), HumanBytes(used))
 }
@@ -66,6 +66,9 @@ func Latency(ms float64) string {
 // имена сетей не рвутся посередине), добавляя многоточие.
 // Используется, чтобы длинные значения не ломали ширину колонок.
 func Truncate(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= n {
 		return string(r)

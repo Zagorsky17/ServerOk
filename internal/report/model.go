@@ -306,6 +306,7 @@ type BlockService struct {
 // сломалось (dns | tcp | tls | http): по ней видно, чем именно режут —
 // подменой DNS, по IP или по имени в SNI.
 type BlockProbe struct {
+	Direct bool    `json:"direct_ip,omitempty"`
 	Host   string  `json:"host"`
 	IP     string  `json:"ip,omitempty"`
 	Status string  `json:"status"` // ok | blocked | throttled | failed

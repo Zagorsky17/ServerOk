@@ -13,10 +13,10 @@ func TestHumanBytes(t *testing.T) {
 		in   uint64
 		want string
 	}{
-		{0, "0 KB"},
-		{512 << 10, "512.0 KB"},
-		{2 << 20, "2.0 MB"},
-		{32105906176, "29.9 GB"},
+		{0, "0 KiB"},
+		{512 << 10, "512.0 KiB"},
+		{2 << 20, "2.0 MiB"},
+		{32105906176, "29.9 GiB"},
 	}
 	for _, c := range cases {
 		if got := HumanBytes(c.in); got != c.want {

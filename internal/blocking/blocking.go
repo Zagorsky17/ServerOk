@@ -208,6 +208,7 @@ func (p *prober) probe(ctx context.Context, t Target) report.BlockProbe {
 		}
 	}
 	res := p.transport(ctx, t, ips)
+	res.Direct = t.Addr != ""
 	if dnsBlock != "" {
 		// Резолвер врёт, но сам адрес может отвечать — тогда достаточно
 		// сменить DNS, и это стоит сказать прямо.

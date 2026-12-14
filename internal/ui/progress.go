@@ -1,51 +1,33 @@
 package ui
 
-// progress.go — временная строка состояния («speedtest: Tokyo, JP»,
-// «blacklist: 7/14 zones queried»). Она печатается с возвратом каретки и
-// затирается следующим выводом, поэтому в итоговом отчёте её не остаётся.
-
 import (
 	"fmt"
 	"strings"
-	"sync/atomic"
+	"sync"
+	"time"
 )
 
-// statusActive помнит, висит ли сейчас на экране непогашенная строка статуса.
-// Тип атомарный, потому что Statusf вызывается из рабочих горутин
-// параллельных проверок, а ClearStatus — из главной.
-var statusActive atomic.Bool
+var statusMu sync.Mutex
+var lastStatus time.Time
 
-// Statusf печатает однострочный статус, который затрёт следующий вывод.
-//
-// Условие — именно stdoutTTY, а не наличие цвета: при -no-color в терминале
-// прогресс должен остаться, а при перенаправлении вывода в файл строки с
-// «\r» только замусорили бы отчёт.
 func Statusf(format string, a ...any) {
 	if !stdoutTTY {
 		return
 	}
-	s := fmt.Sprintf(format, a...)
-	if len([]rune(s)) > Width-2 {
-		s = string([]rune(s)[:Width-2]) // не переносим строку на вторую
-	}
-	// Возврат каретки + текст + добивка пробелами до ширины рамки: пробелы
-	// стирают хвост предыдущего, более длинного статуса.
-	write("\r" + Dim(" "+s) + strings.Repeat(" ", max(0, Width-len([]rune(s))-1)))
-	statusActive.Store(true)
-}
-
-// ClearStatus стирает строку статуса перед печатью результата.
-// Swap возвращает предыдущее значение: если статуса не было, ничего не делаем.
-func ClearStatus() {
-	if !statusActive.Swap(false) {
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	if time.Since(lastStatus) < 250*time.Millisecond {
 		return
 	}
-	write("\r" + strings.Repeat(" ", Width) + "\r")
+	lastStatus = time.Now()
+	s := prefix(symbols(Clean(fmt.Sprintf(format, a...))), Width-2)
+	write("\r" + Dim(" "+s) + strings.Repeat(" ", Width-visibleLen(s)-2))
 }
-
-func max(a, b int) int {
-	if a > b {
-		return a
+func ClearStatus() {
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	if !lastStatus.IsZero() {
+		write("\r" + strings.Repeat(" ", Width-1) + "\r")
+		lastStatus = time.Time{}
 	}
-	return b
 }
