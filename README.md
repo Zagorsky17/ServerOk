@@ -8,14 +8,14 @@ ServerOk runs VPS benchmarks and diagnostics in an SSH terminal. One executable 
 
 ## Profiles
 
-This guide covers `main`. The installer and `go install …@latest` use the published version. If `serverok -h` does not list `-profile` yet, build a separate executable from the repository root.
+Profiles are available in [v1.6.0](https://github.com/Zagorsky17/ServerOk/releases/tag/v1.6.0) and later. After [installation](#quick-start), check your version and run a short CPU, memory and disk test without network requests.
 
 ```bash
-go build -o ./serverok-dev ./cmd/serverok
-./serverok-dev -profile quick -test cpu,memory,disk
+serverok -version
+serverok -profile quick -test cpu,memory,disk
 ```
 
-This runs local workloads only. Omit `-test cpu,memory,disk` to include the network checks.
+Running `serverok -profile quick` without `-test` adds network checks. The limits below cover speed test payload only. Other checks and protocol overhead consume additional traffic.
 
 | Profile | CPU, memory and disk | Default network tests |
 |---|---|---|
@@ -23,7 +23,9 @@ This runs local workloads only. Omit `-test cpu,memory,disk` to include the netw
 | `standard` | 2.5 s, one 1 GiB write, sequential read and random 4 KiB writes | Three nodes, up to 1 GiB total, 11 latency targets, ports, network stack, RDAP, IP reputation and services |
 | `full` | Three 1 GiB writes and additional random 4 KiB reads | Standard checks, 16 nodes and traceroutes. The speed test alone can transfer up to 18 GiB |
 
-All profiles collect system information. `-test` selects specific tests, `-all` selects every test and `-domain` adds a domain lookup to a profile. Explicit `-cpu-time`, `-disk-size`, `-nodes` and `-traffic-limit` settings override profile defaults. `-trace-hops` enables tracing in the `network` test even for shorter profiles. Without a profile the defaults remain nine nodes and three disk writes.
+Each profile includes system information and connectivity checks by default. Use `-domain` to add a domain lookup or `-all` to run all tests with the profile settings. An explicit `-test` list takes precedence and runs only the named tests.
+
+The `-cpu-time`, `-disk-size`, `-nodes` and `-traffic-limit` settings override profile defaults. `-trace-hops` enables tracing in the `network` test even for shorter profiles. Without a profile the speed test defaults to nine nodes and the disk test performs three sequential writes.
 
 ```bash
 serverok -profile quick
@@ -34,43 +36,35 @@ serverok -profile quick -test cpu,memory,disk -ascii -share
 
 ## Quick start
 
-Run it straight from GitHub — the script downloads the release binary for your
-platform, verifies its SHA-256 and starts the menu:
+Run this command in your SSH terminal. The script downloads the [latest release](https://github.com/Zagorsky17/ServerOk/releases/latest) for your platform, verifies its SHA-256 and opens the menu.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh)
 ```
 
-**This does not install anything.** The binary is unpacked into a temporary
-directory, run from there and deleted when it exits — including on Ctrl+C or an
-error. Nothing is written to `PATH`, `/usr/local/bin` is not touched, and no
-config files, services or background processes are left behind. The only files
-that survive a run are the reports you asked for with `-json` / `-md`, written
-to the current directory. Installing is a separate, explicit step (`--install`,
-below).
+The script removes its temporary directory and executable on exit. Use `--install` to keep the executable. Reports requested with `-json` or `-md` remain at the paths you specify.
 
-Without a terminal or with `-quiet`, select tests explicitly with `-profile`, `-test` or `-all`. For the interactive menu use `ssh -t host serverok`. Exit codes are 0 for a completed run, 1 for an execution or export failure, 2 for invalid usage, 124 for a timeout and 130 for interruption. For example, to run all tests
+Without a terminal or with `-quiet`, select tests explicitly with `-profile`, `-test` or `-all`. Non-interactive runs exit with 0 for completion without errors, 1 for a test or export failure, 2 for invalid usage, 124 for a timeout or 130 for interruption.
+
+Run once without installing and cap speed test payload at 128 MiB.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh | bash -s -- -all
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh | bash -s -- -profile quick
 ```
 
-Install it permanently:
+Run these commands for a permanent installation.
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh) --install
 serverok
 ```
 
-With `--install` the binary is moved out of the temporary directory into
-`/usr/local/bin` (with `sudo` if needed) and stays there. The script prints
-`installed to …` and exits without running any test, so the first run afterwards
-is yours to start.
+With `--install`, the script moves the executable to `/usr/local/bin/serverok`, using `sudo` if needed. The `serverok` command opens the menu if the directory is on your `PATH`.
 
 The installer refuses to run a binary it could not verify against
 `checksums.txt`. Use `--no-verify` to proceed if the checksum or verification tool is missing. A mismatch always stops installation. Use `--install=<dir>` to choose the target directory.
 
-Or build it yourself:
+Building from source requires Go 1.27.5 or later.
 
 ```bash
 go install github.com/Zagorsky17/ServerOk/cmd/serverok@latest
@@ -80,8 +74,7 @@ git clone https://github.com/Zagorsky17/ServerOk && cd ServerOk && make build
 
 ### Running it after install
 
-`--install` puts the binary on your `PATH` (`/usr/local/bin/serverok` by
-default), so afterwards it's just:
+If the installation directory is on your `PATH`, run the executable by name.
 
 ```bash
 serverok                 # interactive menu
@@ -90,49 +83,38 @@ serverok -test cpu,disk   # only the tests you name (see -list)
 serverok -h                # all flags
 ```
 
-If you built with `go install` instead, the binary lands in
-`$(go env GOPATH)/bin/serverok` — make sure that directory is on your `PATH`.
+The `go install` command uses the directory from `go env GOBIN` or defaults to `$(go env GOPATH)/bin`. Binaries built with `go install` print `dev` for `-version`. Check the `mod` line in `go version -m "$(command -v serverok)"` for the module version. After `make build`, run `./serverok` from the repository root.
 
 ### Uninstalling
 
-Only needed if you installed it: a plain quick-start run leaves nothing to
-remove. `serverok` is a single static binary with no config files, services or
-background processes, so uninstalling means deleting one file.
+Temporary runs clean up automatically. If you installed or built ServerOk, remove only the intended copy of the executable.
 
-**1. Find where it is.** This prints the path of every copy on your `PATH`:
+**1. Locate the copies on your `PATH`.**
 
 ```bash
 which -a serverok
 ```
 
-No output means nothing is installed and there is nothing to do.
+If the command prints nothing, check your installation or build directory. It may be outside `PATH`.
 
-**2. Delete it**, using the line that matches how you installed it:
+**2. Check the path and choose the matching command.** Replace `$HOME/.local/bin` with your chosen directory for a custom installation.
 
 | How it was installed | Default location | Remove with |
 |---|---|---|
 | `install.sh --install` | `/usr/local/bin/serverok` | `sudo rm /usr/local/bin/serverok` |
-| `install.sh --install=<dir>` | `<dir>/serverok` | `rm <dir>/serverok` (prefix `sudo` if the directory is not yours) |
-| `go install` | `$(go env GOPATH)/bin/serverok`, or `$GOBIN/serverok` if `GOBIN` is set | `rm "$(go env GOPATH)/bin/serverok"` |
+| `install.sh --install="$HOME/.local/bin"` | `$HOME/.local/bin/serverok` | `rm "$HOME/.local/bin/serverok"` |
+| `go install` with an empty `go env GOBIN` | `$(go env GOPATH)/bin/serverok` | `rm "$(go env GOPATH)/bin/serverok"` |
+| `go install` with `GOBIN` set | `$(go env GOBIN)/serverok` | `dir=$(go env GOBIN) && [ -n "$dir" ] && rm "$dir/serverok"` |
 | `git clone` + `make build` | `./serverok` inside the clone | `rm ./serverok` from the repository root |
-| Local test build | `./serverok-dev` | `rm ./serverok-dev` from the repository root |
 
-Check the path first. If `go env GOBIN` returns a directory, remove the `serverok` executable in that directory. Keep the source tree and any local changes.
-
-**3. Check it is gone:**
+**3. Check for other copies on your `PATH`.**
 
 ```bash
 hash -r              # forget the cached path in the current shell
-which -a serverok    # no output = fully removed
+which -a serverok    # no output means no copies on PATH
 ```
 
-**What is left behind.** Only the report files you asked for with `-json` /
-`-md`, in whatever directory you ran it from — delete them by hand if you no
-longer need them. The disk test removes its temporary file itself, even on
-Ctrl+C. After `go install`, the downloaded sources also stay in Go's module
-cache (`$(go env GOMODCACHE)`). It is shared with your other Go projects, so
-leave it alone unless you mean to clear it for all of them
-(`go clean -modcache`).
+Removing ServerOk leaves reports at the paths specified with `-json` and `-md`. The `go install` command also keeps downloaded sources in the shared Go module cache. You can leave that cache in place.
 
 ## The menu
 
@@ -192,7 +174,7 @@ Use `-share` with an explicit run to print only numeric results with fixed label
                        how to measure speed (default: ookla)
   -traffic-limit 512M  cap speed test payload across all nodes (at least 3 MiB per node)
   -disk-size 1G        size of the disk test file
-  -disk-path DIR       where to run the disk test (default: working directory)
+  -disk-path DIR       disk test directory (working directory, or temp if unwritable)
   -domain example.com  domain for the WHOIS lookup (asked in the menu otherwise)
   -cpu-time 2.5        seconds per CPU workload and mode
   -json report.json    write the report as JSON
@@ -201,20 +183,20 @@ Use `-share` with an explicit run to print only numeric results with fixed label
   -share               print a numeric summary only
   -no-color            disable ANSI colors
   -no-ipv6             skip IPv6 probes and explicit AAAA checks
-  -quiet               no terminal output (use with -json/-md)
+  -quiet               suppress the terminal report (use with -json/-md)
   -timeout 30m         time budget for one run
   -test-timeout 20m    per-test time limit
   -trace-hops 15       maximum traceroute hops
   -version
 ```
 
-Examples:
+### Examples of individual checks and report export
 
 ```bash
 serverok -all -nodes fast              # everything, quick speedtest
 serverok -test speedtest -nodes eu     # speed to Europe only (us, asia too)
 serverok -test speedtest -nodes us,asia          # two regions in one run
-serverok -test speedtest -speed-method cloudflare  # nearest CDN edge, ~20 s
+serverok -test speedtest -speed-method cloudflare  # one Cloudflare edge
 serverok -test ip,blacklist            # who owns this IP, and is it clean?
 serverok -test blocking                # connectivity by protocol stage
 serverok -test whois -domain example.com   # registration record + live DNS
@@ -236,10 +218,12 @@ serverok -all -quiet -json report.json # for cron and dashboards
 ```bash
 make lint     # gofmt + go vet + go test
 make build    # ./serverok
-make build-all VERSION=v1.0.0   # release archives for 7 platforms in dist/
+make build-all VERSION=dev   # local archives for seven platforms in dist/
 ```
 
-A merge into `main` runs CI. Release publication requires a separate decision by the owner after verification. A version tag triggers `release.yml` to attest the build provenance and publish archives with `checksums.txt`. For releases that include attestations, verify a downloaded archive with `gh attestation verify serverok_linux_amd64.tar.gz --repo Zagorsky17/ServerOk`.
+The `make build-all` target deletes `dist/` and `./serverok` before building. Use a separate working copy if you need to keep those files.
+
+A merge into `main` runs CI. Release publication requires a separate decision by the owner after verification. A version tag triggers `release.yml` to attest the build provenance and publish archives with `checksums.txt`. Verify the provenance of the downloaded Linux amd64 archive with `gh attestation verify serverok_linux_amd64.tar.gz --repo Zagorsky17/ServerOk`.
 
 ## Architecture
 
