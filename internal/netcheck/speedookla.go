@@ -15,6 +15,7 @@ import (
 	"github.com/showwin/speedtest-go/speedtest"
 
 	"github.com/Zagorsky17/ServerOk/internal/netutil"
+	"github.com/Zagorsky17/ServerOk/internal/report"
 )
 
 // speedookla.go — сам замер против сервера speedtest.net.
@@ -68,7 +69,7 @@ const (
 // Порядок «сначала отдача» сохранён с прежней реализации: она чаще упирается в
 // ограничения сервера, и провал на ней позволяет перейти к следующему
 // кандидату, не потратив время на приём.
-func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string, ...any), label string) (up, down float64, err error) {
+func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string, ...any), label string, budget int64, row *report.SpeedNode) (up, down float64, err error) {
 	client := netutil.StreamClient(netutil.Any, nodeTimeout, ooklaStreams)
 	defer client.CloseIdleConnections()
 
@@ -79,9 +80,9 @@ func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string
 
 	status("speedtest: %s upload", label)
 	up, err = measureWindow(ctx,
-		window{streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: ooklaMaxUpload},
-		func(ctx context.Context, moved *atomic.Int64) (int64, error) {
-			return ooklaTransfer(ctx, client, upURL, ooklaUpChunk, moved)
+		window{streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: budget / 3, used: &row.UploadBytes},
+		func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
+			return ooklaTransfer(ctx, client, upURL, min(ooklaUpChunk, remaining), moved, remaining)
 		})
 	if err != nil {
 		return 0, 0, err
@@ -89,9 +90,9 @@ func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string
 
 	status("speedtest: %s download", label)
 	down, err = measureWindow(ctx,
-		window{streams: ooklaStreams, length: ooklaDownWindow, warmup: ooklaWarmup, budget: ooklaMaxDownload},
-		func(ctx context.Context, moved *atomic.Int64) (int64, error) {
-			return ooklaTransfer(ctx, client, downURL, 0, moved)
+		window{streams: ooklaStreams, length: ooklaDownWindow, warmup: ooklaWarmup, budget: budget - budget/3, used: &row.DownBytes},
+		func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
+			return ooklaTransfer(ctx, client, downURL, 0, moved, remaining)
 		})
 	if err != nil {
 		return 0, 0, err
@@ -149,7 +150,7 @@ func resolveRedirect(ctx context.Context, client *http.Client, target string) st
 //
 // Тело ответа уходит в io.Discard, а не в память: на 512 МБ VPS буфер на
 // десятки мегабайт — это OOM.
-func ooklaTransfer(ctx context.Context, client *http.Client, target string, size int64, moved *atomic.Int64) (int64, error) {
+func ooklaTransfer(ctx context.Context, client *http.Client, target string, size int64, moved *atomic.Int64, remaining int64) (int64, error) {
 	method, body := http.MethodGet, io.Reader(nil)
 	if size > 0 {
 		method = http.MethodPost
@@ -190,7 +191,7 @@ func ooklaTransfer(ctx context.Context, client *http.Client, target string, size
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return size, nil
 	}
-	n, err := io.Copy(countingWriter{moved}, resp.Body)
+	n, err := io.Copy(countingWriter{moved}, io.LimitReader(resp.Body, remaining))
 	if err != nil {
 		return n, err
 	}

@@ -10,6 +10,7 @@ package bench
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"runtime/debug"
 	"time"
@@ -21,7 +22,7 @@ import (
 
 const (
 	maxMemBuffer = 512 << 20 // потолок буфера пропускной способности
-	minMemBuffer = 64 << 20  // ниже этого замер уже нерепрезентативен
+	minMemBuffer = 8 << 20   // ниже этого замер уже нерепрезентативен
 	// Массив для «погони за указателем» должен быть больше кэша последнего
 	// уровня — иначе меряется кэш, а не память. При этом он ограничен долей
 	// доступной памяти: на маленьком VPS фиксированные 64 МБ поверх буфера
@@ -39,15 +40,10 @@ const (
 func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench, error) {
 	available := availableRAM(ctx)
 
-	size := uint64(maxMemBuffer)
-	if available > 0 && available/4 < size {
-		size = available / 4
+	size := bufferSize(available)
+	if size == 0 {
+		return nil, fmt.Errorf("%w: insufficient memory or unknown limit", report.ErrSkipped)
 	}
-	if size < minMemBuffer {
-		size = minMemBuffer
-	}
-	size -= size % 8
-
 	res := &report.MemBench{BufferBytes: size}
 	words := int(size / 8)
 
@@ -100,7 +96,7 @@ func Memory(ctx context.Context, status func(string, ...any)) (*report.MemBench,
 	debug.FreeOSMemory()
 
 	status("memory: random access latency")
-	res.LatencyNs = pointerChase(chaseSize(availableRAM(ctx)))
+	res.LatencyNs = pointerChase(chaseSize(available))
 	return res, nil
 }
 
@@ -111,7 +107,7 @@ func availableRAM(ctx context.Context) uint64 {
 	if err != nil {
 		return 0
 	}
-	return vm.Available
+	return limitedMemory(vm.Available)
 }
 
 // chaseSize подбирает размер массива для замера задержки — не более одной
@@ -185,4 +181,12 @@ func pointerChase(n int) float64 {
 	elapsed := time.Since(start)
 	sink = uint64(p)
 	return float64(elapsed.Nanoseconds()) / float64(steps)
+}
+
+func bufferSize(available uint64) uint64 {
+	const reserve = 64 << 20
+	if available < reserve+2*minMemBuffer {
+		return 0
+	}
+	return min(uint64(maxMemBuffer), available/4, (available-reserve)/2) &^ 7
 }

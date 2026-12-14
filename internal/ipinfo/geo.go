@@ -50,8 +50,7 @@ var (
 // известно провайдерам.
 //
 // Результат запоминается: шапка отчёта (sysinfo) и тест «IP Location»
-// спрашивают одно и то же, а лимиты бесплатных API невелики. Неудача тоже
-// кэшируется — иначе каждый следующий тест снова ждал бы таймаута.
+// используют один успешный ответ в пределах прогона.
 //
 // Наружу отдаётся копия, а не запомненный указатель. Он попадает прямо в
 // отчёт (Rep.IP.IPv4), и общий на всех вызывающих указатель означал бы, что
@@ -61,9 +60,6 @@ func LookupGeo(ctx context.Context, f netutil.Family) (*report.Geo, error) {
 	cacheMu.Lock()
 	if g, ok := geoMemo[f]; ok {
 		cacheMu.Unlock()
-		if g == nil {
-			return nil, errors.New("no public address for " + string(f))
-		}
 		return cloneGeo(g), nil
 	}
 	cacheMu.Unlock()
@@ -90,9 +86,9 @@ func LookupGeo(ctx context.Context, f netutil.Family) (*report.Geo, error) {
 			break
 		}
 	}
-	cacheMu.Lock()
-	geoMemo[f] = nil
-	cacheMu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if lastErr == nil {
 		lastErr = errors.New("all geolocation providers failed")
 	}
@@ -125,8 +121,7 @@ func cloneGeo(g *report.Geo) *report.Geo {
 	return &c
 }
 
-// ResetCache сбрасывает запомненные результаты. Нужен только тестам, чтобы
-// они не влияли друг на друга.
+// ResetCache очищает данные предыдущего прогона.
 func ResetCache() {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()

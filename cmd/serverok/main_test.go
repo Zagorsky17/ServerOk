@@ -153,3 +153,22 @@ func TestDistinctReports(t *testing.T) {
 		t.Fatal("destination check")
 	}
 }
+func TestBadSizes(t *testing.T) {
+	for _, s := range []string{"", "NaN", "-2G", "Inf", "0", "0.1", "1e30G"} {
+		if _, err := parseSize(s); err == nil {
+			t.Error(s)
+		}
+	}
+}
+func TestExitCodes(t *testing.T) {
+	cfg := runConfig{quiet: true, opts: runner.Options{Quiet: true}}
+	cfg.timeout = 1
+	if n := runTests([]runner.Test{{ID: "demo", Title: "Demo", Run: func(c *runner.Context) error { <-c.Done(); return nil }}}, cfg); n != 124 {
+		t.Fatal(n)
+	}
+	cfg.timeout = 0
+	cfg.jsonPath = t.TempDir() + "/missing/file"
+	if n := runTests(nil, cfg); n != 1 {
+		t.Fatal(n)
+	}
+}

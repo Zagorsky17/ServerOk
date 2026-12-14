@@ -61,13 +61,17 @@ const (
 
 // cloudflareSpeedtest выполняет полный замер через Cloudflare и возвращает
 // отчёт из одной строки.
-func cloudflareSpeedtest(ctx context.Context, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
+func cloudflareSpeedtest(ctx context.Context, limitBytes int64, onResult func(report.SpeedNode), status func(string, ...any)) (*report.Speedtest, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeTimeout)
 	defer cancel()
 
 	// Один клиент на весь замер: keep-alive избавляет от повторных
 	// TLS-рукопожатий, которые иначе попали бы в измеренное время.
-	client := netutil.Client(netutil.Any, nodeTimeout)
+	budget := int64(cfMaxDownload + cfMaxUpload)
+	if limitBytes > 0 {
+		budget = min(budget, limitBytes)
+	}
+	client := netutil.StreamClient(netutil.Any, nodeTimeout, cfStreams)
 	defer client.CloseIdleConnections()
 
 	status("speedtest: locating the nearest Cloudflare edge")
@@ -86,14 +90,14 @@ func cloudflareSpeedtest(ctx context.Context, onResult func(report.SpeedNode), s
 	row.LatencyMs = float64(latency.Microseconds()) / 1000
 
 	status("speedtest: %s download", row.Name)
-	down, err := cfDownload(ctx, client)
+	down, err := cfMeasure(ctx, client, false, cfDownWindow, cfDownChunk, budget-budget/3, &row.DownBytes)
 	if err != nil {
 		return nil, err
 	}
 	row.DownMbps = down
 
 	status("speedtest: %s upload", row.Name)
-	up, err := cfUpload(ctx, client)
+	up, err := cfMeasure(ctx, client, true, cfUpWindow, cfUpChunk, budget/3, &row.UploadBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -155,19 +159,10 @@ func cfLatency(ctx context.Context, client *http.Client) (time.Duration, error) 
 }
 
 // cfDownload и cfUpload меряют приём и отдачу за фиксированное окно.
-func cfDownload(ctx context.Context, client *http.Client) (float64, error) {
-	return cfMeasure(ctx, client, false, cfDownWindow, cfDownChunk, cfMaxDownload)
-}
-
-func cfUpload(ctx context.Context, client *http.Client) (float64, error) {
-	return cfMeasure(ctx, client, true, cfUpWindow, cfUpChunk, cfMaxUpload)
-}
-
-// cfMeasure — замер одного направления через общий движок (см. speedwindow.go).
-func cfMeasure(ctx context.Context, client *http.Client, upload bool, length time.Duration, chunk, budget int64) (float64, error) {
-	w := window{streams: cfStreams, length: length, warmup: cfWarmup, budget: budget}
-	return measureWindow(ctx, w, func(ctx context.Context, moved *atomic.Int64) (int64, error) {
-		return cfTransfer(ctx, client, chunk, upload, moved)
+func cfMeasure(ctx context.Context, client *http.Client, upload bool, length time.Duration, chunk, budget int64, used *int64) (float64, error) {
+	w := window{streams: cfStreams, length: length, warmup: cfWarmup, budget: budget, used: used}
+	return measureWindow(ctx, w, func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
+		return cfTransfer(ctx, client, min(remaining, chunk), upload, moved)
 	})
 }
 
@@ -219,7 +214,7 @@ func cfTransfer(ctx context.Context, client *http.Client, size int64, upload boo
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return size, nil
 	}
-	return io.Copy(countingWriter{moved}, resp.Body)
+	return io.Copy(countingWriter{moved}, io.LimitReader(resp.Body, size))
 }
 
 // countingWriter прибавляет прошедшие байты к счётчику и выбрасывает данные.

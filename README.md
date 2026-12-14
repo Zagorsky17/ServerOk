@@ -84,8 +84,7 @@ that survive a run are the reports you asked for with `-json` / `-md`, written
 to the current directory. Installing is a separate, explicit step (`--install`,
 below).
 
-Run every test without the menu (also what happens automatically when there is
-no terminal, e.g. in cron):
+Without a terminal or with `-quiet`, select tests explicitly with `-test` or `-all`. For the interactive menu use `ssh -t host serverok`. Exit codes are 0 for a completed run, 1 for an execution or export failure, 2 for invalid usage, 124 for a timeout and 130 for interruption. For example, to run all tests
 
 ```bash
 curl -sL https://raw.githubusercontent.com/Zagorsky17/ServerOk/main/scripts/install.sh | bash -s -- -all
@@ -224,6 +223,7 @@ lookup is left out of `-all` runs — it would have nothing to query.
                        (default: 9 worldwide nodes)
   -speed-method ookla|cloudflare
                        how to measure speed (default: ookla)
+  -traffic-limit 512M  cap speed test payload across all nodes (at least 3 MiB per node)
   -disk-size 1G        size of the disk test file
   -disk-path DIR       where to run the disk test (default: working directory)
   -domain example.com  domain for the WHOIS lookup (asked in the menu otherwise)
