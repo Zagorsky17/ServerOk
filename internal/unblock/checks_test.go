@@ -156,3 +156,15 @@ func TestRunIsolatesPanics(t *testing.T) {
 		t.Errorf("runOne = %+v, want an isolated failure", got)
 	}
 }
+
+func TestServiceResponses(t *testing.T) {
+	srv := serve(t, map[string]string{"/p": `{"isServiceRestricted":false}`, "/d": "Just a moment", "/n": "Not available in your country", "/o": "ok", "/t": "busy"}, map[string]int{"/d": 403, "/t": 503})
+	swap(t, &netflixLicensedURL, srv.URL+"/n")
+	swap(t, &netflixOriginalURL, srv.URL+"/o")
+	swap(t, &primeVideoURL, srv.URL+"/p")
+	swap(t, &disneyURL, srv.URL+"/d")
+	swap(t, &tiktokURL, srv.URL+"/t")
+	if checkNetflix(t.Context(), srv.Client()).Status != statusNo || checkPrimeVideo(t.Context(), srv.Client()).Status != statusUnknown || checkDisney(t.Context(), srv.Client()).Status != statusFailed || checkTikTok(t.Context(), srv.Client()).Status != statusFailed {
+		t.Fatal("service classification")
+	}
+}

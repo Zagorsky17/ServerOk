@@ -31,7 +31,7 @@ var dnsblZones = []string{
 	"zen.spamhaus.org",
 	"b.barracudacentral.org",
 	"bl.spamcop.net",
-	"dnsbl.sorbs.net",
+
 	"psbl.surriel.com",
 	"db.wpbl.info",
 	"ubl.unsubscore.com",
@@ -55,7 +55,7 @@ func CheckBlacklists(ctx context.Context, ip string, progress func(done, total i
 	}
 	rev := reverseIPv4(parsed.To4())
 
-	out := &report.Blacklist{IP: ip, Checked: len(dnsblZones), Resolver: systemResolver()}
+	out := &report.Blacklist{IP: ip, Resolver: systemResolver()}
 	entries := make([]report.BlacklistZone, len(dnsblZones))
 
 	sem := make(chan struct{}, 8)
@@ -81,6 +81,9 @@ func CheckBlacklists(ctx context.Context, ip string, progress func(done, total i
 	wg.Wait()
 
 	for _, e := range entries {
+		if e.Status == "clean" || e.Status == "listed" {
+			out.Checked++
+		}
 		if e.Status == "listed" {
 			out.ListedCount++
 		}
@@ -115,35 +118,47 @@ var dnsResolver = &net.Resolver{}
 func queryZone(ctx context.Context, rev, zone string) report.BlacklistZone {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	host := rev + "." + zone
-	addrs, err := dnsResolver.LookupHost(ctx, host)
-	if err != nil {
-		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-			return report.BlacklistZone{Zone: zone, Status: "clean"}
-		}
-		return report.BlacklistZone{Zone: zone, Status: "error", Reason: shortErr(err)}
+	e := checkZone(ctx, rev, zone, dnsResolver.LookupIP)
+	if e.Status == "listed" {
+		e.Reason = lookupTXT(ctx, rev+"."+zone+".")
 	}
-	if len(addrs) == 0 {
-		return report.BlacklistZone{Zone: zone, Status: "clean"}
-	}
-	code := strings.Join(addrs, ",")
-	// Ответ 127.255.255.x — не попадание, а отказ обслуживать запрос: так
-	// Spamhaus и UCEPROTECT отвечают публичным резолверам (1.1.1.1, 8.8.8.8)
-	// и при превышении лимита. Показать это как «в списке» было бы ложной
-	// тревогой, поэтому статус — unavailable.
-	for _, a := range addrs {
-		if strings.HasPrefix(a, "127.255.255.") {
-			return report.BlacklistZone{Zone: zone, Status: "unavailable", Code: a,
-				Reason: "query refused (use a private resolver)"}
-		}
-	}
-	reason := lookupTXT(ctx, host)
-	return report.BlacklistZone{Zone: zone, Status: "listed", Code: code, Reason: reason}
+	return e
 }
 
-// lookupTXT запрашивает TXT-запись — в ней зоны обычно объясняют причину
-// попадания и дают ссылку на удаление.
+// RFC 5782 §5: a wildcard or a dead zone cannot attest either outcome.
+func checkZone(ctx context.Context, rev, zone string, lookup func(context.Context, string, string) ([]net.IP, error)) report.BlacklistZone {
+	entry := report.BlacklistZone{Zone: zone, Status: "unavailable", Reason: "invalid control response"}
+	for i, prefix := range []string{"2.0.0.127", "1.0.0.127", rev} {
+		host := prefix + "." + zone + "."
+		ips, err := lookup(ctx, "ip4", host)
+		var dns *net.DNSError
+		if err != nil && !(errors.As(err, &dns) && dns.IsNotFound) {
+			entry.Status = "error"
+			entry.Reason = shortErr(err)
+			return entry
+		}
+		var codes []string
+		for _, ip := range ips {
+			v := ip.To4()
+			if v == nil || v[0] != 127 || v[1] == 255 && v[2] == 255 {
+				entry.Reason = "unexpected DNSBL reply"
+				return entry
+			}
+			codes = append(codes, ip.String())
+		}
+		if i == 0 && len(codes) == 0 || i == 1 && len(codes) > 0 {
+			return entry
+		}
+		if i == 2 {
+			entry.Status, entry.Reason = "clean", ""
+			if len(codes) > 0 {
+				entry.Status, entry.Code, entry.Reason = "listed", strings.Join(codes, ","), ""
+			}
+		}
+	}
+	return entry
+}
+
 func lookupTXT(ctx context.Context, host string) string {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()

@@ -35,6 +35,7 @@ import (
 
 // siteURL вынесен в переменную ради тестов: site_test.go подставляет сюда
 // адрес httptest-сервера с сохранённой страницей.
+var registryClient = netutil.RegistryClient
 var siteURL = "https://www.whois.com/whois/%s"
 
 const siteName = "whois.com"
@@ -55,7 +56,7 @@ var (
 
 // fetchSite запрашивает страницу и разбирает её.
 func fetchSite(ctx context.Context, domain string) (*report.DomainInfo, error) {
-	client := netutil.Client(netutil.Any, 20*time.Second)
+	client := registryClient(20 * time.Second)
 	defer client.CloseIdleConnections()
 
 	// Домен уже прошёл Normalize, но в URL он всё равно экранируется: путь

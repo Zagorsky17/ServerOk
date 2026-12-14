@@ -15,6 +15,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"github.com/Zagorsky17/ServerOk/internal/netutil"
 	"os"
 	"sort"
 	"strconv"
@@ -174,6 +175,9 @@ func humanError(err error, parent context.Context) string {
 // бенчмарки (борьба за CPU и диск), и измерения сети. Параллелизм есть только
 // внутри отдельных тестов (DNSBL-зоны, порты, якоря задержек, сервисы).
 func Run(ctx context.Context, tests []Test, rep *report.Report, opts Options) {
+	if opts.SkipIPv6 {
+		ctx = netutil.WithIPv4(ctx)
+	}
 	c := &Context{Context: ctx, Rep: rep, Opts: opts, Root: IsRoot()}
 	for _, t := range tests {
 		// Ctrl+C между тестами: отмечаем прерывание и отдаём частичный отчёт.

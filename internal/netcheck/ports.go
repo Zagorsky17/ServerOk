@@ -2,9 +2,12 @@ package netcheck
 
 import (
 	"context"
+	"errors"
+	"github.com/Zagorsky17/ServerOk/internal/netutil"
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Zagorsky17/ServerOk/internal/report"
@@ -55,7 +58,8 @@ func Ports(ctx context.Context, status func(string, ...any)) []report.PortResult
 
 			r := report.PortResult{Port: p.port, Service: p.service, Host: p.host}
 			d := &net.Dialer{Timeout: 5 * time.Second}
-			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(p.host, strconv.Itoa(p.port)))
+			conn, err := d.DialContext(ctx, netutil.Network(ctx), net.JoinHostPort(p.host, strconv.Itoa(p.port)))
+			r.Status = portStatus(err)
 			if err != nil {
 				r.Err = report.Truncate(err.Error(), 40)
 			} else {
@@ -72,4 +76,25 @@ func Ports(ctx context.Context, status func(string, ...any)) []report.PortResult
 	}
 	wg.Wait()
 	return results
+}
+
+func portStatus(err error) string {
+	var dns *net.DNSError
+	var n net.Error
+	switch {
+	case err == nil:
+		return "open"
+	case errors.As(err, &dns):
+		return "DNS error"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH):
+		return "no route"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &n) && n.Timeout():
+		return "timeout"
+	default:
+		return "unavailable"
+	}
 }

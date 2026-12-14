@@ -104,6 +104,8 @@ func request(server, domain string) string {
 
 // query выполняет один запрос WHOIS. Протокол предельно простой: отправляем
 // строку, читаем всё до закрытия соединения сервером.
+var registryControl = netutil.PublicControl
+
 func query(ctx context.Context, server, request string) (string, error) {
 	if !validHost(server) {
 		return "", fmt.Errorf("refusing to query a malformed whois host %q", server)
@@ -111,7 +113,9 @@ func query(ctx context.Context, server, request string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 
-	conn, err := netutil.Dialer(netutil.Any, queryTimeout).DialContext(ctx, "tcp", net.JoinHostPort(server, whoisPort))
+	d := netutil.Dialer(netutil.Any, queryTimeout)
+	d.Control = registryControl
+	conn, err := d.DialContext(ctx, netutil.Network(ctx), net.JoinHostPort(server, whoisPort))
 	if err != nil {
 		return "", err
 	}

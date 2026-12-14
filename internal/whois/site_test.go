@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const samplePage = `<html><body><main>
@@ -84,6 +85,9 @@ func TestFetchSite(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	saved := registryClient
+	registryClient = func(time.Duration) *http.Client { return srv.Client() }
+	defer func() { registryClient = saved }()
 	old := siteURL
 	siteURL = srv.URL + "/whois/%s"
 	defer func() { siteURL = old }()

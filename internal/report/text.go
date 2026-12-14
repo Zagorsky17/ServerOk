@@ -36,8 +36,8 @@ func PrintSystem(s *System) {
 	if s.CPUCache != "" {
 		ui.KV("CPU Cache", s.CPUCache)
 	}
-	ui.KVRaw("AES-NI", enabled(s.AESNI))
-	ui.KVRaw("VM-x/AMD-V", enabled(s.VirtExt))
+	ui.KVRaw("Hardware AES", capability(s.FlagsKnown, s.AESNI))
+	ui.KVRaw("VM-x/AMD-V", capability(s.FlagsKnown, s.VirtExt))
 	ui.KV("Total Disk", UsedOf(s.DiskTotal, s.DiskUsed))
 	ui.KV("Total RAM", UsedOf(s.RAMTotal, s.RAMUsed))
 	ui.KV("Total Swap", UsedOf(s.SwapTotal, s.SwapUsed))
@@ -52,7 +52,7 @@ func PrintSystem(s *System) {
 	if s.Virtualization != "" {
 		ui.KV("Virtualization", s.Virtualization)
 	}
-	ui.KVRaw("IPv4/IPv6", onlineOffline(s.IPv4Online)+" / "+onlineOffline(s.IPv6Online))
+	ui.KVRaw("IPv4/IPv6", onlineOffline(s.IPv4Online)+" / "+familyStatus(s.IPv6Skipped, s.IPv6Online))
 	if s.Org != "" {
 		ui.KV("Organization", s.Org)
 	}
@@ -62,13 +62,6 @@ func PrintSystem(s *System) {
 	if s.Region != "" {
 		ui.KV("Region", s.Region)
 	}
-}
-
-func enabled(b bool) string {
-	if b {
-		return ui.Yes("Enabled")
-	}
-	return ui.No("Disabled")
 }
 
 func onlineOffline(b bool) string {
@@ -308,7 +301,9 @@ func PrintBlacklist(b *Blacklist) {
 		}
 	}
 	status := ui.Green(fmt.Sprintf("clean on %d lists", clean))
-	if b.ListedCount > 0 {
+	if b.Checked == 0 {
+		status = ui.Yellow("unavailable")
+	} else if b.ListedCount > 0 {
 		status = ui.Red(fmt.Sprintf("listed on %d of %d lists", b.ListedCount, b.Checked))
 	}
 	if unavailable > 0 {
@@ -383,8 +378,8 @@ func blockLabel(status string) string {
 	switch status {
 	case "ok":
 		return ui.Green("OK")
-	case "blocked":
-		return ui.Red("Blocked")
+	case "possible filtering", "blocked":
+		return ui.Yellow("Filter?")
 	case "throttled":
 		return ui.Yellow("Throttled")
 	case "partial":
@@ -420,7 +415,7 @@ func PrintNetwork(n *NetDiag) {
 		for _, p := range n.Ports {
 			st := ui.Green("open")
 			if !p.Open {
-				st = ui.Red("blocked")
+				st = ui.Yellow(p.Status)
 			}
 			ui.Row(w, ui.Cyan(fmt.Sprintf("%d/tcp", p.Port)), ui.Yellow(p.Service), st, ui.Dim(p.Host))
 		}
@@ -428,9 +423,9 @@ func PrintNetwork(n *NetDiag) {
 	if s := n.Stack; s != nil {
 		ui.Blank()
 		ui.Header("Network Stack")
-		ui.KVRaw("IPv4 / IPv6", onlineOffline(s.IPv4)+" / "+onlineOffline(s.IPv6))
+		ui.KVRaw("IPv4 / IPv6", onlineOffline(s.IPv4)+" / "+familyStatus(s.IPv6Skipped, s.IPv6))
 		if s.MTU > 0 {
-			ui.KV("Path MTU", fmt.Sprintf("%d bytes", s.MTU))
+			ui.KV("Interface MTU", fmt.Sprintf("%d bytes", s.MTU))
 		}
 		if s.CCCurrent != "" {
 			ui.KV("Congestion Ctrl", s.CCCurrent)
@@ -438,7 +433,7 @@ func PrintNetwork(n *NetDiag) {
 		if len(s.CCAvail) > 0 {
 			ui.KV("CC Available", strings.Join(s.CCAvail, " "))
 		}
-		ui.KVRaw("BBR", enabled(s.BBR))
+		ui.KVRaw("BBR", s.bbrStatus())
 		if len(s.Resolvers) > 0 {
 			ui.KV("DNS Resolvers", strings.Join(s.Resolvers, ", "))
 		}

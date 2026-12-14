@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Zagorsky17/ServerOk/internal/ipinfo"
 	"net"
+	"net/url"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -51,6 +53,15 @@ func Lookup(ctx context.Context, input string, status func(string, ...any)) (*re
 	// К реестру идём, если whois.com не дал главного — регистратора и дат.
 	// Полный ответ обоих источников совпадает, лишний обход сети ни к чему.
 	if needsRegistry(info) {
+		status("whois: checking domain RDAP")
+		if d, err := ipinfo.LookupDomain(ctx, name); err == nil {
+			merge(info, d)
+			info.Sources = append(info.Sources, "RDAP")
+		} else {
+			info.Notes = append(info.Notes, err.Error())
+		}
+	}
+	if needsRegistry(info) {
 		raw, servers, err := queryChain(ctx, name, status)
 		switch {
 		case err != nil:
@@ -67,6 +78,9 @@ func Lookup(ctx context.Context, input string, status func(string, ...any)) (*re
 
 	status("whois: resolving DNS records for %s", name)
 	info.DNS = lookupDNS(ctx, name)
+	if info.Available && len(info.DNS.A)+len(info.DNS.AAAA)+len(info.DNS.NS)+len(info.DNS.MX) > 0 {
+		return nil, errors.New("registration and DNS records disagree")
+	}
 	info.ExpiresDays = daysUntil(info.Expires)
 
 	if !info.Available && info.Registrar == nil && info.Registered == "" && len(info.NameServers) == 0 {
@@ -84,7 +98,7 @@ func needsRegistry(d *report.DomainInfo) bool {
 	if d.Available {
 		return false
 	}
-	return d.Registrar == nil || d.Registered == "" || d.Expires == "" || d.Raw == ""
+	return d.Registrar == nil || d.Registered == "" || d.Expires == ""
 }
 
 // merge переносит в отчёт всё, чего в нём ещё нет. Первый источник главнее:
@@ -94,9 +108,7 @@ func merge(dst, src *report.DomainInfo) {
 	if src == nil {
 		return
 	}
-	if src.Available {
-		dst.Available = true
-	}
+	dst.Available = (dst.Available || src.Available) && !registered(src) && !registered(dst)
 	setIfEmpty(&dst.Registered, src.Registered)
 	setIfEmpty(&dst.Updated, src.Updated)
 	setIfEmpty(&dst.Expires, src.Expires)
@@ -152,16 +164,14 @@ func hasContact(list []report.DomainContact, role string) bool {
 func Normalize(input string) (ascii, unicodeName string, err error) {
 	s := strings.TrimSpace(input)
 	// Люди вставляют ссылку целиком: "https://example.com/path?a=b".
-	if _, rest, ok := strings.Cut(s, "://"); ok {
-		s = rest
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "//") {
+		s = "//" + s
 	}
-	if _, rest, ok := strings.Cut(s, "@"); ok { // "user@host" и почтовый адрес
-		s = rest
+	u, e := url.Parse(s)
+	if e != nil || u.Hostname() == "" {
+		return "", "", errors.New("invalid domain or URL")
 	}
-	s, _, _ = strings.Cut(s, "/")
-	s, _, _ = strings.Cut(s, "?")
-	s, _, _ = strings.Cut(s, "#")
-	s, _, _ = strings.Cut(s, ":") // порт
+	s = u.Hostname()
 	s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "."))
 	if s == "" {
 		return "", "", errors.New("no domain given")
@@ -224,4 +234,16 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+func registered(d *report.DomainInfo) bool {
+	if d.Registered != "" || d.Expires != "" || d.Registrar != nil || len(d.NameServers) > 0 {
+		return true
+	}
+	for _, v := range d.Status {
+		if !strings.EqualFold(v, "available") && !strings.EqualFold(v, "free") {
+			return true
+		}
+	}
+	return false
 }

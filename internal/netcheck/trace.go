@@ -3,11 +3,14 @@ package netcheck
 import (
 	"bufio"
 	"context"
+	"errors"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/icmp"
@@ -37,9 +40,6 @@ var traceTargets = []struct {
 	{"China Telecom (Shanghai, CN)", "202.96.209.133"},
 }
 
-// Traceroute строит маршрут до каждой цели и подписывает хопы автономными
-// системами. Если ни один хоп не ответил, в примечании говорится, что ICMP
-// отфильтрован, — иначе пустой список выглядел бы как ошибка программы.
 func Traceroute(ctx context.Context, maxHops int, status func(string, ...any)) []report.Trace {
 	if maxHops <= 0 {
 		maxHops = 15
@@ -54,22 +54,26 @@ func Traceroute(ctx context.Context, maxHops int, status func(string, ...any)) [
 		}
 		status("traceroute: %s", t.Name)
 		tr := report.Trace{Target: t.Name, Host: t.Host}
+		var err error
 		switch {
 		case native:
-			tr.Hops = nativeTrace(ctx, t.Host, maxHops)
+			tr.Hops, err = nativeTrace(ctx, t.Host, maxHops)
 		case sysBin != "":
-			tr.Hops = systemTrace(ctx, sysBin, t.Host, maxHops)
+			tr.Hops, err = systemTrace(ctx, sysBin, t.Host, maxHops)
 			tr.Note = "via " + sysBin
 		default:
 			tr.Note = "skipped: needs root privileges or a system traceroute binary"
 		}
-		annotateASN(ctx, tr.Hops)
+		if err != nil {
+			tr.Note = report.JoinNonEmpty(" — ", tr.Note, err.Error())
+		}
 		if len(tr.Hops) > 0 && !anyHopAnswered(tr.Hops) {
 			tr.Note = report.JoinNonEmpty(" — ", tr.Note,
-				"no hop answered: ICMP is filtered on this host or along the path")
+				"no hop answered, cause unknown")
 		}
 		out = append(out, tr)
 	}
+	annotateASN(ctx, out)
 	return out
 }
 
@@ -102,14 +106,14 @@ func canTraceNatively() bool {
 // nativeTrace идёт по возрастающему TTL: пакет с TTL=n умирает на n-м
 // маршрутизаторе, и тот присылает ошибку со своим адресом. Как только приходит
 // эхо-ответ от самой цели, маршрут считается пройденным.
-func nativeTrace(ctx context.Context, host string, maxHops int) []report.TraceHop {
+func nativeTrace(ctx context.Context, host string, maxHops int) ([]report.TraceHop, error) {
 	dst, err := net.ResolveIPAddr("ip4", host)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer conn.Close()
 	p := conn.IPv4PacketConn()
@@ -120,7 +124,7 @@ func nativeTrace(ctx context.Context, host string, maxHops int) []report.TraceHo
 			break
 		}
 		if err := p.SetTTL(ttl); err != nil {
-			break
+			return hops, err
 		}
 		msg := icmp.Message{
 			Type: ipv4.ICMPTypeEcho,
@@ -128,13 +132,16 @@ func nativeTrace(ctx context.Context, host string, maxHops int) []report.TraceHo
 		}
 		wb, err := msg.Marshal(nil)
 		if err != nil {
-			break
+			return hops, err
 		}
 		start := time.Now()
 		if _, err := conn.WriteTo(wb, &net.IPAddr{IP: dst.IP}); err != nil {
-			break
+			return hops, err
 		}
-		hop, arrived, done := awaitHop(conn, ttl, start)
+		hop, arrived, done, err := awaitHop(conn, ttl, start, dst.IP)
+		if err != nil {
+			return hops, err
+		}
 		hop.N = ttl
 		hops = append(hops, hop)
 		if !arrived {
@@ -144,7 +151,7 @@ func nativeTrace(ctx context.Context, host string, maxHops int) []report.TraceHo
 			break
 		}
 	}
-	return hops
+	return hops, ctx.Err()
 }
 
 // awaitHop ждёт ответ именно на наш пакет: либо «время жизни истекло» с
@@ -153,17 +160,21 @@ func nativeTrace(ctx context.Context, host string, maxHops int) []report.TraceHo
 // Raw-сокет видит и посторонний ICMP-трафик машины, поэтому всё, что не
 // содержит наши идентификатор и номер, игнорируется, а не засчитывается как
 // текущий хоп. Возвращает: сам хоп, был ли ответ, и достигнута ли цель.
-func awaitHop(conn *icmp.PacketConn, ttl int, start time.Time) (hop report.TraceHop, arrived, done bool) {
+func awaitHop(conn *icmp.PacketConn, ttl int, start time.Time, dst net.IP) (hop report.TraceHop, arrived, done bool, err error) {
 	id := os.Getpid() & 0xffff
 	deadline := time.Now().Add(2 * time.Second)
 	if err := conn.SetReadDeadline(deadline); err != nil {
-		return hop, false, false
+		return hop, false, false, err
 	}
 	rb := make([]byte, 1500)
 	for time.Now().Before(deadline) {
 		n, peer, err := conn.ReadFrom(rb)
 		if err != nil {
-			return hop, false, false
+			var nerr net.Error
+			if errors.As(err, &nerr) && nerr.Timeout() {
+				return hop, false, false, nil
+			}
+			return hop, false, false, err
 		}
 		parsed, err := icmp.ParseMessage(protocolICMP, rb[:n])
 		if err != nil {
@@ -171,18 +182,18 @@ func awaitHop(conn *icmp.PacketConn, ttl int, start time.Time) (hop report.Trace
 		}
 		switch body := parsed.Body.(type) {
 		case *icmp.TimeExceeded:
-			if !quotesProbe(body.Data, id, ttl) {
+			if !quotesProbe(body.Data, id, ttl, dst) {
 				continue
 			}
-			return report.TraceHop{IP: peer.String(), RTTMs: msSince(start)}, true, false
+			return report.TraceHop{IP: peer.String(), RTTMs: msSince(start)}, true, false, nil
 		case *icmp.Echo:
-			if parsed.Type != ipv4.ICMPTypeEchoReply || body.ID != id || body.Seq != ttl {
+			if !net.ParseIP(peer.String()).Equal(dst) || parsed.Type != ipv4.ICMPTypeEchoReply || body.ID != id || body.Seq != ttl {
 				continue
 			}
-			return report.TraceHop{IP: peer.String(), RTTMs: msSince(start)}, true, true
+			return report.TraceHop{IP: peer.String(), RTTMs: msSince(start)}, true, true, nil
 		}
 	}
-	return hop, false, false
+	return hop, false, false, nil
 }
 
 // quotesProbe разбирает то, что маршрутизатор вернул внутри ICMP-ошибки: по
@@ -190,8 +201,8 @@ func awaitHop(conn *icmp.PacketConn, ttl int, start time.Time) (hop report.Trace
 // запроса, где как раз лежат идентификатор и номер последовательности.
 // Длина заголовка берётся из поля IHL — нижние 4 бита первого байта, умноженные
 // на 4.
-func quotesProbe(data []byte, id, seq int) bool {
-	if len(data) < 20 {
+func quotesProbe(data []byte, id, seq int, dst net.IP) bool {
+	if len(data) < 20 || data[0]>>4 != 4 || data[9] != protocolICMP || !net.IP(data[16:20]).Equal(dst) {
 		return false
 	}
 	ihl := int(data[0]&0x0f) * 4
@@ -215,18 +226,27 @@ func msSince(start time.Time) float64 {
 // systemTrace вызывает системный traceroute в числовом режиме и разбирает его
 // вывод. Резолв имён отключён (-n): он медленный, а названия сетей мы всё
 // равно берём из ASN.
-func systemTrace(ctx context.Context, bin, host string, maxHops int) []report.TraceHop {
+func systemTrace(ctx context.Context, bin, host string, maxHops int) ([]report.TraceHop, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	args := []string{"-n", "-q", "1", "-w", "2", "-m", strconv.Itoa(maxHops), host}
 	if strings.HasSuffix(bin, "tracepath") {
-		args = []string{"-n", host}
+		args = []string{"-n", "-m", strconv.Itoa(maxHops), host}
 	}
 	out, err := exec.CommandContext(ctx, bin, args...).Output()
-	if err != nil && len(out) == 0 {
-		return nil
+	hops := parseTraceOutput(string(out))
+	if ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	return parseTraceOutput(string(out))
+	if len(hops) == 0 && err == nil {
+		err = errors.New("no recognizable hops")
+	}
+	for i, h := range hops {
+		if h.N > maxHops {
+			return hops[:i], err
+		}
+	}
+	return hops, err
 }
 
 // parseTraceOutput разбирает вывод traceroute/tracepath вида
@@ -252,7 +272,7 @@ func parseTraceOutput(out string) []report.TraceHop {
 				hop.IP = strings.Trim(fields[i], "()")
 				continue
 			}
-			if v, err := strconv.ParseFloat(fields[i], 64); err == nil && hop.RTTMs == 0 {
+			if v, err := strconv.ParseFloat(strings.TrimSuffix(fields[i], "ms"), 64); err == nil && v > 0 && !math.IsInf(v, 0) && hop.IP != "" && hop.RTTMs == 0 {
 				hop.RTTMs = v
 			}
 		}
@@ -273,16 +293,27 @@ func anyHopAnswered(hops []report.TraceHop) bool {
 
 // annotateASN подписывает хопы автономными системами; приватные адреса
 // (первые хопы внутри сети хостера) пропускаются — публичной AS у них нет.
-func annotateASN(ctx context.Context, hops []report.TraceHop) {
-	for i := range hops {
-		if hops[i].IP == "" || isPrivate(hops[i].IP) {
-			continue
+func annotateASN(ctx context.Context, traces []report.Trace) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, tr := range traces {
+		for i := range tr.Hops {
+			h := &tr.Hops[i]
+			if h.IP == "" || isPrivate(h.IP) || ctx.Err() != nil {
+				continue
+			}
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				h.ASN, h.Org = LookupASN(ctx, h.IP)
+			})
 		}
-		hops[i].ASN, hops[i].Org = LookupASN(ctx, hops[i].IP)
 	}
+	wg.Wait()
 }
 
-// isPrivate отсеивает приватные и служебные адреса.
 func isPrivate(s string) bool {
 	ip := net.ParseIP(s)
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())

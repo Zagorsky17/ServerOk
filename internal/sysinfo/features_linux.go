@@ -22,10 +22,10 @@ import (
 // Практический смысл: без AES-NI шифрование (TLS, VPN, дисковое) на таком
 // сервере будет заметно медленнее, а без vmx/svm на нём нельзя поднять
 // вложенную виртуализацию.
-func cpuFeatures() (aes, virt bool) {
+func cpuFeatures() (aes, virt, known bool) {
 	data, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		key, val, ok := strings.Cut(line, ":")
@@ -34,6 +34,7 @@ func cpuFeatures() (aes, virt bool) {
 		}
 		switch strings.TrimSpace(strings.ToLower(key)) {
 		case "flags", "features":
+			known = strings.TrimSpace(val) != ""
 			for _, f := range strings.Fields(strings.ToLower(val)) {
 				switch f {
 				case "aes", "aes_ni":
@@ -47,7 +48,7 @@ func cpuFeatures() (aes, virt bool) {
 			break
 		}
 	}
-	return aes, virt
+	return aes, virt, known
 }
 
 // cpuCache возвращает самый большой уровень кэша по данным sysfs.
@@ -129,7 +130,7 @@ func prettyOS() string {
 // Порядок проверок: имя продукта в DMI (KVM, VMware, Hyper-V, облачные
 // платформы), затем контейнер OpenVZ, затем тип гипервизора Xen.
 // Пустая строка означает «уточнить не удалось» — тогда остаётся ответ
-// gopsutil, а если и его нет, в отчёте будет "Dedicated".
+// gopsutil, а если и его нет, в отчёте будет "Unknown".
 func detectVirt() string {
 	if b, err := os.ReadFile("/sys/class/dmi/id/product_name"); err == nil {
 		switch name := strings.TrimSpace(string(b)); {

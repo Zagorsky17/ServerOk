@@ -23,14 +23,12 @@ import (
 
 // reNoMatch — ответы «такого домена нет». Формулировка у каждого реестра
 // своя, общего кода ответа в протоколе не предусмотрено.
-var reNoMatch = regexp.MustCompile(`(?i)(no match for|not found|no entries found|no data found|no object found|domain .* is (available|free)|status:\s*(available|free))`)
+var reNoMatch = regexp.MustCompile(`(?im)^[ \t]*(no match for [^ \r\n]+|not found|(%+ )?no entries found( in the AFNIC database)?|no data found|no object found|domain \S+ is (available|free)|status:[ \t]*(available|free))\.?[ \t]*\r?$`)
 
 // parseRaw разбирает текст ответа WHOIS в модель отчёта.
 func parseRaw(raw string) *report.DomainInfo {
 	d := &report.DomainInfo{Raw: raw}
-	if reNoMatch.MatchString(raw) {
-		d.Available = true
-	}
+
 	seenStatus, seenNS := map[string]bool{}, map[string]bool{}
 
 	for _, line := range strings.Split(raw, "\n") {
@@ -114,6 +112,7 @@ func parseRaw(raw string) *report.DomainInfo {
 			}
 		}
 	}
+	d.Available = reNoMatch.MatchString(raw) && !registered(d)
 	return d
 }
 

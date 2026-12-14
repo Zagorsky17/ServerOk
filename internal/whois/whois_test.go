@@ -15,7 +15,7 @@ import (
 // запрос на порт 43.
 func TestNormalize(t *testing.T) {
 	ok := []struct{ in, want string }{
-		{"example.com", "example.com"},
+		{"example.com", "example.com"}, {"https://example.com/a@other.com?q=@x", "example.com"},
 		{"  Example.COM  ", "example.com"},
 		{"https://www.example.com/path?q=1#frag", "example.com"},
 		{"http://example.com:8080/", "example.com"},
@@ -209,5 +209,18 @@ func TestDaysUntil(t *testing.T) {
 	}
 	if d := daysUntil("not a date"); d != 0 {
 		t.Errorf("daysUntil(garbage) = %d, want 0", d)
+	}
+}
+
+func TestContradictoryRecord(t *testing.T) {
+	for _, s := range []string{"NOT FOUND\n" + comRecord, "% disclaimer: not found", "contact: not found"} {
+		if parseRaw(s).Available {
+			t.Fatal("false availability")
+		}
+	}
+	d := parseRaw(comRecord)
+	merge(d, parseRaw("NOT FOUND"))
+	if d.Available {
+		t.Fatal("registration overridden")
 	}
 }
