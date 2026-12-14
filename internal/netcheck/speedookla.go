@@ -82,7 +82,7 @@ func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status("speedtest: %s upload", label)
 	up, err = measureWindow(ctx,
-		window{upload: true, streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: budget / 3, used: &row.UploadBytes},
+		window{stats: &row.Up, target: upURL, upload: true, streams: ooklaStreams, length: ooklaUpWindow, warmup: ooklaWarmup, budget: budget / 3, used: &row.UploadBytes},
 		func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
 			return ooklaTransfer(ctx, client, upURL, min(ooklaUpChunk, remaining), moved, remaining)
 		})
@@ -92,7 +92,7 @@ func ooklaMeasure(ctx context.Context, srv *speedtest.Server, status func(string
 
 	status("speedtest: %s download", label)
 	down, err = measureWindow(ctx,
-		window{streams: ooklaStreams, length: ooklaDownWindow, warmup: ooklaWarmup, budget: budget - budget/3, used: &row.DownBytes},
+		window{stats: &row.Down, target: downURL, streams: ooklaStreams, length: ooklaDownWindow, warmup: ooklaWarmup, budget: budget - budget/3, used: &row.DownBytes},
 		func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
 			return ooklaTransfer(ctx, client, downURL, 0, moved, remaining)
 		})

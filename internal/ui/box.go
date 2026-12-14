@@ -153,3 +153,22 @@ func Bar(value, total float64) string {
 	filled := int(float64(n)*min(1, max(0, value/total)) + 0.5)
 	return Cyan(strings.Repeat("█", filled)) + Dim(strings.Repeat("░", n-filled))
 }
+
+func Spark(values []float64) string {
+	marks := []rune("▁▂▃▄▅▆▇█")
+	if ascii {
+		marks = []rune(".:-=+*#@")
+	}
+	var peak float64
+	for _, v := range values {
+		peak = max(peak, v)
+	}
+	if peak <= 0 {
+		return "-"
+	}
+	var b strings.Builder
+	for _, v := range values {
+		b.WriteRune(marks[int(7*max(0, v)/peak)])
+	}
+	return b.String()
+}

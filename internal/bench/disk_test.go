@@ -32,15 +32,26 @@ func TestDiskChecks(t *testing.T) {
 	}
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
-	_, err := Disk(ctx, dir, 8195, 1, func(string, ...any) { cancel() })
+	_, err := Disk(ctx, dir, 8195, DiskOptions{Runs: 1}, func(string, ...any) { cancel() })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := Disk(t.Context(), dir+"/missing", 8195, 1, func(string, ...any) {}); err == nil {
+	if _, err := Disk(t.Context(), dir+"/missing", 8195, DiskOptions{Runs: 1}, func(string, ...any) {}); err == nil {
 		t.Fatal("missing directory")
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestReadAfterWrite(t *testing.T) {
+	dir := t.TempDir()
+	d, err := Disk(t.Context(), dir, 8195, DiskOptions{Runs: 1, Read: true, RandomRead: true}, func(string, ...any) {})
+	if err != nil || d.ReadMiB <= 0 || d.RandReadIOPS <= 0 || d.ReadP95 < d.ReadP50 || d.WriteP95 < d.WriteP50 {
+		t.Fatal(d, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatal(files, err)
 	}
 }

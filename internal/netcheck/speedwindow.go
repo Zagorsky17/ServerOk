@@ -3,6 +3,11 @@ package netcheck
 import (
 	"context"
 	"errors"
+	"github.com/Zagorsky17/ServerOk/internal/netutil"
+	"github.com/Zagorsky17/ServerOk/internal/report"
+	"math"
+	"net"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +33,8 @@ type transferFunc func(ctx context.Context, moved *atomic.Int64, remaining int64
 
 // window — параметры замера одного направления.
 type window struct {
+	target  string
+	stats   *report.TransferStats
 	upload  bool
 	streams int           // сколько передач идёт параллельно
 	length  time.Duration // длительность окна
@@ -54,28 +61,23 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.length+10*time.Second)
 	defer cancel()
+	if w.stats != nil {
+		*w.stats = report.TransferStats{IdleMs: connectMs(ctx, w.target)}
+		w.streams = streamCount(w.streams, w.budget, w.stats.IdleMs)
+		w.stats.Streams = w.streams
+	}
 	deadline := time.Now().Add(w.length)
 
 	var (
 		moved, confirmed atomic.Int64
-		warmBytes        atomic.Int64
-		warmNanos        atomic.Int64
 		wg               sync.WaitGroup
 		mu               sync.Mutex
 		first            error
 	)
-	// Снимок счётчика на границе разгона: вычитая его, получаем «чистый»
-	// участок замера.
-	timer := time.AfterFunc(w.warmup, func() {
-		if w.upload {
-			warmBytes.Store(confirmed.Load())
-		} else {
-			warmBytes.Store(moved.Load())
-		}
-		warmNanos.Store(time.Now().UnixNano())
-	})
-	defer timer.Stop()
-
+	count := moved.Load
+	if w.upload {
+		count = confirmed.Load
+	}
 	if w.used != nil {
 		defer func() { *w.used += moved.Load() }()
 	}
@@ -127,20 +129,48 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 		wg.Wait()
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(time.Until(deadline)):
-		cancel()
-		<-done
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	end := time.NewTimer(time.Until(deadline))
+	defer end.Stop()
+	warmup := time.NewTimer(w.warmup)
+	defer warmup.Stop()
+	var warm int64
+	var warmAt time.Time
+	last, previous := start, int64(0)
+	var probe chan float64
+loop:
+	for {
+		select {
+		case <-done:
+			break loop
+		case <-end.C:
+			cancel()
+			<-done
+			break loop
+		case <-warmup.C:
+			warm, warmAt = count(), time.Now()
+			previous, last = warm, warmAt
+		case <-tick.C:
+			if w.stats == nil || time.Since(last) < 250*time.Millisecond {
+				continue
+			}
+			t, n := time.Now(), count()
+			rate := float64(n-previous) * 8 / t.Sub(last).Seconds() / 1e6
+			last, previous = t, n
+			if !warmAt.IsZero() {
+				w.stats.Intervals = append(w.stats.Intervals, rate)
+			}
+			if probe == nil && n > 0 {
+				probe = make(chan float64, 1)
+				go func() { probe <- connectMs(ctx, w.target) }()
+			}
+		}
 	}
-
-	// Таймер снимка останавливается до чтения счётчиков: иначе он мог бы
-	// сработать между чтением total и warm, и разница вышла бы нулевой на
-	// вполне успешном замере.
-	timer.Stop()
-	total, warm, warmAt := moved.Load(), warmBytes.Load(), warmNanos.Load()
-	if w.upload {
-		total = confirmed.Load()
+	elapsed, total := time.Since(start), count()
+	cancel()
+	if probe != nil {
+		w.stats.LoadedMs = <-probe
 	}
 	if first != nil {
 		return 0, first
@@ -148,21 +178,76 @@ func measureWindow(ctx context.Context, w window, transfer transferFunc) (float6
 	if total == 0 && w.upload {
 		return 0, errors.New("no upload acknowledged")
 	}
-	bytes, elapsed := total, time.Since(start)
-	if warmAt != 0 && total > warm {
-		// Разгон отработал — считаем только то, что после него.
-		bytes, elapsed = total-warm, time.Since(time.Unix(0, warmAt))
-	}
-	if bytes <= 0 || elapsed <= 0 {
-		// Замер уложился в разгон целиком (быстро упёрлись в потолок трафика
-		// или оборвались): считаем по всему окну — грубее, но это результат.
-		bytes, elapsed = total, time.Since(start)
-	}
-	if bytes == 0 || elapsed <= 0 {
-		if first != nil {
-			return 0, first
-		}
+	if total == 0 || elapsed <= 0 {
 		return 0, errors.New("no data was transferred")
 	}
-	return float64(bytes) * 8 / elapsed.Seconds() / 1e6, nil
+	if w.stats != nil {
+		w.stats.Variation = variation(w.stats.Intervals)
+	}
+	if !warmAt.IsZero() && total > warm && elapsed-warmAt.Sub(start) >= 250*time.Millisecond {
+		total -= warm
+		elapsed -= warmAt.Sub(start)
+	}
+	return float64(total) * 8 / elapsed.Seconds() / 1e6, nil
+}
+
+func streamCount(maximum int, budget int64, rtt float64) int {
+	// Bound concurrency for small payloads and short paths.
+	if budget < 16<<20 {
+		return min(2, maximum)
+	}
+	if rtt > 0 && rtt < 40 {
+		return min(4, maximum)
+	}
+	return maximum
+}
+
+func connectMs(ctx context.Context, target string) float64 {
+	u, err := url.Parse(target)
+	if err != nil || u.Hostname() == "" {
+		return 0
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	family := "ip"
+	if netutil.Network(ctx) == "tcp4" {
+		family = "ip4"
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, family, u.Hostname())
+	if err != nil || len(ips) == 0 {
+		return 0
+	}
+	start := time.Now()
+	conn, err := new(net.Dialer).DialContext(ctx, netutil.Network(ctx), net.JoinHostPort(ips[0].String(), port))
+	if err != nil {
+		return 0
+	}
+	defer conn.Close()
+	return msSince(start)
+}
+
+func variation(v []float64) *float64 {
+	if len(v) < 2 {
+		return nil
+	}
+	var mean, sum float64
+	for _, x := range v {
+		mean += x
+	}
+	mean /= float64(len(v))
+	if mean <= 0 {
+		return nil
+	}
+	for _, x := range v {
+		sum += (x - mean) * (x - mean)
+	}
+	cv := 100 * math.Sqrt(sum/float64(len(v))) / mean
+	return &cv
 }

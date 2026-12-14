@@ -102,14 +102,14 @@ func cloudflareSpeedtest(ctx context.Context, limitBytes int64, onResult func(re
 	row.LatencyMs = float64(latency.Microseconds()) / 1000
 
 	status("speedtest: %s download", row.Name)
-	down, err := cfMeasure(ctx, client, false, cfDownWindow, cfDownChunk, budget-budget/3, &row.DownBytes)
+	down, err := cfMeasure(ctx, client, false, cfDownWindow, cfDownChunk, budget-budget/3, &row.DownBytes, &row.Down)
 	if err != nil {
 		return finish(err)
 	}
 	row.DownMbps = down
 
 	status("speedtest: %s upload", row.Name)
-	up, err := cfMeasure(ctx, client, true, cfUpWindow, cfUpChunk, budget/3, &row.UploadBytes)
+	up, err := cfMeasure(ctx, client, true, cfUpWindow, cfUpChunk, budget/3, &row.UploadBytes, &row.Up)
 	if err != nil {
 		return finish(err)
 	}
@@ -168,8 +168,8 @@ func cfLatency(ctx context.Context, client *http.Client) (time.Duration, error) 
 }
 
 // cfDownload и cfUpload меряют приём и отдачу за фиксированное окно.
-func cfMeasure(ctx context.Context, client *http.Client, upload bool, length time.Duration, chunk, budget int64, used *int64) (float64, error) {
-	w := window{upload: upload, streams: cfStreams, length: length, warmup: cfWarmup, budget: budget, used: used}
+func cfMeasure(ctx context.Context, client *http.Client, upload bool, length time.Duration, chunk, budget int64, used *int64, stats *report.TransferStats) (float64, error) {
+	w := window{target: cfBase, stats: stats, upload: upload, streams: cfStreams, length: length, warmup: cfWarmup, budget: budget, used: used}
 	return measureWindow(ctx, w, func(ctx context.Context, moved *atomic.Int64, remaining int64) (int64, error) {
 		return cfTransfer(ctx, client, min(remaining, chunk), upload, moved)
 	})

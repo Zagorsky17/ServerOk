@@ -151,3 +151,45 @@ func (s StackInfo) bbrStatus() string {
 		return "unknown"
 	}
 }
+
+func (s TransferStats) detail() string {
+	if s.Streams == 0 {
+		return ""
+	}
+	cv := "n/a"
+	if s.Variation != nil {
+		cv = fmt.Sprintf("%.1f%%", *s.Variation)
+	}
+	return fmt.Sprintf("%d streams · CV %s · TCP idle/load %s / %s", s.Streams, cv, Latency(s.IdleMs), Latency(s.LoadedMs))
+}
+
+func (l LatencyResult) stats() string {
+	jitter := "-"
+	if len(l.Samples) > 1 {
+		jitter = fmt.Sprintf("%.2f ms", l.JitterMs)
+	}
+	return fmt.Sprintf("min/max %s / %s · jitter %s · DNS %.2f ms", Latency(l.MinMs), Latency(l.MaxMs), jitter, l.DNSMs)
+}
+func (m MemBench) stats() string {
+	note := fmt.Sprintf("Range (write/read/copy) %.2f / %.2f / %.2f GiB/s", m.WriteSpread, m.ReadSpread, m.CopySpread)
+	if m.CacheBytes > 0 {
+		note += " · CPU cache " + HumanBytes(m.CacheBytes)
+		if m.BufferBytes <= m.CacheBytes || uint64(m.ChaseBytes) <= m.CacheBytes {
+			note += " · working set may fit in cache"
+		}
+	}
+	return note
+}
+func (c CPUBench) stats() string {
+	s := fmt.Sprintf("Score %s · median of 3 · efficiency %.1f%%", c.Version, c.Efficiency)
+	if c.Quota > 0 {
+		s += fmt.Sprintf(" · quota %.2f CPUs", c.Quota)
+	}
+	if c.Steal != nil {
+		s += fmt.Sprintf(" · system steal %.2f%%", *c.Steal)
+	}
+	return s
+}
+func ioStats(iops, p50, p95 float64) string {
+	return fmt.Sprintf("%.0f IOPS · p50/p95 %.2f / %.2f us", iops, p50, p95)
+}
